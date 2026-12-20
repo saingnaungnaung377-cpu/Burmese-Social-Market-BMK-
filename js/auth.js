@@ -69,6 +69,10 @@ function saveUsers(users) {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(users));
 }
 
+function goToApp() {
+  window.location.href = "app.html";
+}
+
 function applyLanguage(lang) {
   currentLang = lang;
   const t = i18n[lang];
@@ -110,11 +114,9 @@ function isValidPhoneOrGmail(value) {
   return isGmail || isPhone;
 }
 
-// Language toggles
 $("langMy").addEventListener("click", () => applyLanguage("my"));
 $("langEn").addEventListener("click", () => applyLanguage("en"));
 
-// View switching
 $("openSignupBtn").addEventListener("click", () => {
   $("loginCard").classList.add("hidden");
   $("signupCard").classList.remove("hidden");
@@ -127,7 +129,6 @@ $("backToLoginBtn").addEventListener("click", () => {
   $("feedbackBox").classList.add("hidden");
 });
 
-// Password show/hide
 document.querySelectorAll(".toggle-pass").forEach((btn) => {
   btn.addEventListener("click", () => {
     const input = $(btn.dataset.target);
@@ -137,7 +138,6 @@ document.querySelectorAll(".toggle-pass").forEach((btn) => {
   });
 });
 
-// Demo OTP send
 $("sendOtpBtn").addEventListener("click", () => {
   const contact = $("signupContact").value;
   if (!isValidPhoneOrGmail(contact)) {
@@ -149,7 +149,6 @@ $("sendOtpBtn").addEventListener("click", () => {
   showFeedback(`Demo OTP (${DEMO_OTP}) ကို ${contact.trim()} သို့ ပို့ထားပါသည်။`);
 });
 
-// Create account
 $("signupForm").addEventListener("submit", (e) => {
   e.preventDefault();
   const name = $("signupName").value.trim();
@@ -184,14 +183,10 @@ $("signupForm").addEventListener("submit", (e) => {
   saveUsers(users);
   localStorage.setItem(SESSION_KEY, JSON.stringify({ name, contact, mode: "member" }));
 
-  showFeedback(`အကောင့်ဖွင့်ပြီးပါပြီ — ကြိုဆိုပါတယ် ${name} (BMK)`);
   $("signupForm").reset();
-  $("signupCard").classList.add("hidden");
-  $("loginCard").classList.remove("hidden");
-  $("loginId").value = contact;
+  goToApp();
 });
 
-// Login
 $("loginForm").addEventListener("submit", (e) => {
   e.preventDefault();
   const id = normalizeContact($("loginId").value);
@@ -211,13 +206,12 @@ $("loginForm").addEventListener("submit", (e) => {
   }
 
   localStorage.setItem(SESSION_KEY, JSON.stringify({ name: matched.name, contact: matched.contact, mode: "member" }));
-  showFeedback(`ဝင်ရောက်ပြီးပါပြီ — ${matched.name} (BMK)`);
+  goToApp();
 });
 
-// Guest & forgot hints
 $("guestBtn").addEventListener("click", () => {
   localStorage.setItem(SESSION_KEY, JSON.stringify({ name: "Guest", mode: "guest" }));
-  showFeedback("Guest အနေဖြင့် ဝင်ထားပါပြီ (prototype mode)။");
+  goToApp();
 });
 
 $("forgotHintBtn").addEventListener("click", () => {
