@@ -1,6 +1,7 @@
 const SESSION_KEY = "bmk_session_v1";
-const STATE_KEY = "bmk_state_v5";
-const MAX_VIDEO_SECONDS = 180; // 3 minutes strict limit
+const STATE_KEY = "bmk_state_v6";
+const PREV_STATE_KEY = "bmk_state_v5";
+const MAX_VIDEO_SECONDS = 180;
 
 const session = JSON.parse(localStorage.getItem(SESSION_KEY) || "null");
 if (!session) {
@@ -26,6 +27,9 @@ const defaultState = {
   dark: false,
   tab: "home",
   filterType: "all",
+  warehouseFilter: "all", // all | date | category | folder
+  warehouseCategory: "All",
+  warehouseFolder: "Personal",
   search: "",
   availableMMK: 500000,
   reservedMMK: 0,
@@ -43,10 +47,29 @@ const defaultState = {
   notifications: cloneData(BMK_DATA.notifications)
 };
 
+function normalizeWarehouseItem(item, index) {
+  return {
+    id: item.id || `wh_${Date.now()}_${index}`,
+    title: item.title || "Item",
+    price: Number(item.price || 0),
+    emoji: item.emoji || "📦",
+    seller: item.seller || "BMK Seller",
+    city: item.city || "Myanmar",
+    category: item.category || "General",
+    folder: item.folder || "Personal",
+    status: item.status || "In Warehouse", // In Warehouse | Ready to Ship | Completed
+    purchasedAt: item.purchasedAt || new Date().toISOString()
+  };
+}
+
 function loadState() {
   try {
-    const saved = JSON.parse(localStorage.getItem(STATE_KEY) || "{}");
-    return { ...cloneData(defaultState), ...saved };
+    const raw =
+      localStorage.getItem(STATE_KEY) || localStorage.getItem(PREV_STATE_KEY) || "{}";
+    const saved = JSON.parse(raw);
+    const merged = { ...cloneData(defaultState), ...saved };
+    merged.warehouse = (merged.warehouse || []).map(normalizeWarehouseItem);
+    return merged;
   } catch {
     return cloneData(defaultState);
   }
@@ -54,7 +77,7 @@ function loadState() {
 
 let state = loadState();
 let openReactionPostId = null;
-let activeSellerAccount = null; // Dedicated seller account page (replaces newsfeed)
+let activeSellerAccount = null;
 let activePostThreadId = null;
 let activeReplyCommentId = null;
 let lastScrollY = window.scrollY;
@@ -66,6 +89,16 @@ function saveState() {
 
 function formatMMK(num) {
   return `${Number(num).toLocaleString()} MMK`;
+}
+
+function formatDateLabel(iso) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "Recent";
+  return d.toLocaleDateString(state.lang === "my" ? "my-MM" : "en-US", {
+    year: "numeric",
+    month: "short",
+    day: "numeric"
+  });
 }
 
 function escapeHtml(text) {
@@ -252,22 +285,17 @@ function renderPostCard(p, options = {}) {
         ${authorHeadHtml}
         <span class="type-pill">${p.type === "video" ? "🎥 Video" : "🖼️ Photo"}</span>
       </div>
-
       <div class="fb-caption">${escapeHtml(state.lang === "my" ? p.captionMy : p.captionEn)}</div>
-
       <div class="fb-price-bar">
         <span class="muted">${escapeHtml(p.category)}</span>
         <span class="price">${formatMMK(p.price)}</span>
       </div>
-
       <div class="fb-media-wrap">${mediaHtml}</div>
       ${videoLinkBarHtml}
-
       <div class="fb-stats">
         <span>👍 ${p.reactions.like} · ❤️ ${p.reactions.love} · 😂 ${p.reactions.haha} · 😡 ${p.reactions.angry} (${totalReact})</span>
         <span>${totalComments} comments · ${p.shares} shares</span>
       </div>
-
       <div class="fb-actions">
         <div class="reaction-picker-wrap">
           <div class="reaction-picker ${openReactionPostId === p.id ? "open" : ""}">
@@ -284,7 +312,6 @@ function renderPostCard(p, options = {}) {
         <button type="button" class="fb-action-btn ${isSaved ? "active" : ""}" data-save-post="${p.id}">🔖 ${isSaved ? "Saved" : "Save"}</button>
         <button type="button" class="fb-action-btn buy-btn" data-buy-post="${p.id}">🛒 ဝယ်</button>
       </div>
-
       ${commentSectionHtml}
     </article>
   `;
@@ -300,7 +327,6 @@ function renderSellerAccountPage(sellerName) {
       <button type="button" id="backToFeedFromAccountBtn" class="btn btn-outline">← Newsfeed သို့ ပြန်ရန်</button>
       <span class="muted">Account Profile</span>
     </div>
-
     <div class="card">
       <div class="fb-author-wrap" style="cursor:default;margin-bottom:10px">
         <img class="avatar-img lg" src="${escapeHtml(info.avatarUrl)}" alt="${escapeHtml(sellerName)}" />
@@ -315,16 +341,12 @@ function renderSellerAccountPage(sellerName) {
         ${isFollowed ? "Following ✓" : "+ Follow"}
       </button>
     </div>
-
     ${sellerPosts.map((p) => renderPostCard(p, { showAuthorLink: false })).join("") || `<div class="card muted">ဒီအကောင့်မှာ Post မရှိသေးပါ။</div>`}
   `;
 }
 
 function renderHome() {
-  if (activeSellerAccount) {
-    return renderSellerAccountPage(activeSellerAccount);
-  }
-
+  if (activeSellerAccount) return renderSellerAccountPage(activeSellerAccount);
   if (activePostThreadId) {
     const post = state.posts.find((p) => p.id === activePostThreadId);
     if (post) {
@@ -357,44 +379,108 @@ function renderHome() {
     { key: "photo", label: state.lang === "my" ? "ပုံ (Photo)" : "Photo" },
     { key: "video", label: state.lang === "my" ? "ဗီဒီယို (Video)" : "Video" }
   ];
-
   const myInfo = getSellerInfo(session.name);
 
   return `
     <div id="searchSticky" class="search-sticky ${searchBarVisible ? "" : "search-hidden"}">
-      <input
-        id="searchInput"
-        class="search-box"
-        placeholder="${state.lang === "my" ? "စိတ်ကြိုက်ရှာရန် (ပစ္စည်း၊ ရောင်းသူ၊ မြို့၊ အမျိုးအစား)..." : "Search anything..."}"
-        value="${escapeHtml(state.search)}"
-      />
+      <input id="searchInput" class="search-box" placeholder="${state.lang === "my" ? "စိတ်ကြိုက်ရှာရန်..." : "Search anything..."}" value="${escapeHtml(state.search)}" />
     </div>
-
     <div class="card create-post-trigger">
       <img class="avatar-img" src="${escapeHtml(myInfo.avatarUrl)}" alt="Me" />
       <button type="button" id="openCreatePostBtn" class="create-post-btn">
         ${state.lang === "my" ? "ပုံ သို့မဟုတ် ဗီဒီယို (၃ မိနစ်အောက်) တင်ရန်..." : "Post photo or video (max 3 mins)..."}
       </button>
     </div>
-
     <div class="chips">
       ${filters.map((f) => `<button type="button" class="chip ${state.filterType === f.key ? "active" : ""}" data-ftype="${f.key}">${f.label}</button>`).join("")}
     </div>
-
     ${filtered.map((p) => renderPostCard(p, { withInlineComments: false, showAuthorLink: true })).join("") || `<div class="card muted">ရှာဖွေမှုနဲ့ ကိုက်ညီတဲ့ Post မတွေ့ပါ။</div>`}
   `;
 }
 
 function renderWarehouse() {
-  if (!state.warehouse.length) {
-    return `<div class="card"><h3>${state.lang === "my" ? "သိုလှောင်ရုံ" : "Warehouse"}</h3><p class="muted">ပင်မစာမျက်နှာမှာ ဝယ်ပြီးရင် ဒီမှာ ပေါ်လာမယ်။</p></div>`;
+  const items = state.warehouse.map(normalizeWarehouseItem);
+  const totalCount = items.length;
+  const activeCount = items.filter((i) => i.status !== "Completed").length;
+  const totalSpent = items.reduce((sum, i) => sum + Number(i.price || 0), 0);
+
+  const tabs = [
+    { key: "all", label: "All" },
+    { key: "date", label: "By date" },
+    { key: "category", label: "By category" },
+    { key: "folder", label: "📁 My folder" }
+  ];
+
+  const categories = ["All", ...new Set(items.map((i) => i.category))];
+  const folders = ["Personal", "Resell", "Gift", ...new Set(items.map((i) => i.folder))];
+  const uniqueFolders = [...new Set(folders)];
+
+  let list = items.slice();
+  if (state.warehouseFilter === "date") {
+    list.sort((a, b) => new Date(b.purchasedAt) - new Date(a.purchasedAt));
+  } else if (state.warehouseFilter === "category" && state.warehouseCategory !== "All") {
+    list = list.filter((i) => i.category === state.warehouseCategory);
+  } else if (state.warehouseFilter === "folder") {
+    list = list.filter((i) => i.folder === state.warehouseFolder);
   }
-  return state.warehouse.map((item) => `
-    <div class="card card-row">
-      <div class="thumb">${escapeHtml(item.emoji)}</div>
-      <div style="flex:1"><strong>${escapeHtml(item.title)}</strong><div class="muted">${formatMMK(item.price)}</div></div>
+
+  const subFilterHtml =
+    state.warehouseFilter === "category"
+      ? `<div class="chips">${categories.map((c) => `<button type="button" class="chip ${state.warehouseCategory === c ? "active" : ""}" data-wh-cat="${escapeHtml(c)}">${escapeHtml(c)}</button>`).join("")}</div>`
+      : state.warehouseFilter === "folder"
+        ? `<div class="chips">${uniqueFolders.map((f) => `<button type="button" class="chip ${state.warehouseFolder === f ? "active" : ""}" data-wh-folder="${escapeHtml(f)}">📁 ${escapeHtml(f)}</button>`).join("")}</div>`
+        : "";
+
+  const itemsHtml = list.length
+    ? list.map((item) => `
+        <article class="card card-row">
+          <div class="thumb">${escapeHtml(item.emoji)}</div>
+          <div style="flex:1">
+            <strong>${escapeHtml(item.title)}</strong>
+            <div class="price">${formatMMK(item.price)}</div>
+            <div class="warehouse-item-meta">
+              <span class="status-badge ${item.status === "Completed" ? "done" : ""}">${escapeHtml(item.status)}</span>
+              <span class="type-pill">📁 ${escapeHtml(item.folder)}</span>
+              <span class="type-pill">${escapeHtml(item.category)}</span>
+              <span class="muted">${escapeHtml(formatDateLabel(item.purchasedAt))}</span>
+            </div>
+            <div class="warehouse-controls">
+              <button type="button" class="mini-react-btn" data-wh-detail="${escapeHtml(item.id)}">Receipt</button>
+              <button type="button" class="mini-react-btn" data-wh-folder-edit="${escapeHtml(item.id)}">Move Folder</button>
+              ${
+                item.status !== "Completed"
+                  ? `<button type="button" class="mini-react-btn active" data-wh-complete="${escapeHtml(item.id)}">Confirm Received</button>`
+                  : ""
+              }
+            </div>
+          </div>
+        </article>
+      `).join("")
+    : `
+      <div class="card">
+        <p class="muted" style="margin:0">
+          ${state.lang === "my" ? "ပင်မစာမျက်နှာမှာ ဝယ်ပြီးရင် ဒီမှာ ပေါ်လာမယ်။" : "Nothing yet — buy something on Home and it appears here."}
+        </p>
+      </div>
+    `;
+
+  return `
+    <div class="card">
+      <h3 style="margin:0">${state.lang === "my" ? "သိုလှောင်ရုံ (Warehouse)" : "Warehouse"}</h3>
+      <div class="muted">Completed purchases & saved inventory</div>
+      <div class="warehouse-stats">
+        <div class="stat-box"><span class="muted">Items</span><strong>${totalCount}</strong></div>
+        <div class="stat-box"><span class="muted">Active</span><strong>${activeCount}</strong></div>
+        <div class="stat-box"><span class="muted">Total</span><strong>${formatMMK(totalSpent)}</strong></div>
+      </div>
     </div>
-  `).join("");
+
+    <div class="chips">
+      ${tabs.map((t) => `<button type="button" class="chip ${state.warehouseFilter === t.key ? "active" : ""}" data-wh-tab="${t.key}">${t.label}</button>`).join("")}
+    </div>
+    ${subFilterHtml}
+    ${itemsHtml}
+  `;
 }
 
 function renderAuction() {
@@ -470,7 +556,6 @@ function render() {
   bindScreenEvents();
 }
 
-/* Probe video duration (seconds) before allowing post */
 function checkVideoDuration(url) {
   return new Promise((resolve) => {
     const v = document.createElement("video");
@@ -634,11 +719,79 @@ function openBuyConfirmModal(postId) {
       return;
     }
     state.availableMMK -= post.price;
-    state.warehouse.unshift({ title: titleText, price: post.price, emoji: post.mediaEmoji || "📦" });
+    state.warehouse.unshift(
+      normalizeWarehouseItem(
+        {
+          title: titleText,
+          price: post.price,
+          emoji: post.mediaEmoji || "📦",
+          seller: post.seller,
+          city: post.city,
+          category: post.category || "General",
+          folder: "Personal",
+          status: "In Warehouse",
+          purchasedAt: new Date().toISOString()
+        },
+        0
+      )
+    );
     saveState();
     modal.classList.add("hidden");
     render();
     alert(`ဝယ်ယူမှု အောင်မြင်ပါပြီ! ${formatMMK(post.price)} ကို Warehouse ထဲ ထည့်လိုက်ပါပြီ။`);
+  };
+}
+
+function openWarehouseReceiptModal(itemId) {
+  const item = state.warehouse.map(normalizeWarehouseItem).find((x) => x.id === itemId);
+  if (!item) return;
+  const modal = document.getElementById("utilityModal");
+  modal.querySelector(".modal-card").classList.remove("lightbox-card");
+  document.getElementById("modalTitle").textContent = "Warehouse Receipt";
+  document.getElementById("modalBody").innerHTML = `
+    <div class="checkout-summary">
+      <div class="checkout-row"><span class="muted">Item</span><strong>${escapeHtml(item.title)}</strong></div>
+      <div class="checkout-row"><span class="muted">Seller</span><span>${escapeHtml(item.seller)} (${escapeHtml(item.city)})</span></div>
+      <div class="checkout-row"><span class="muted">Category</span><span>${escapeHtml(item.category)}</span></div>
+      <div class="checkout-row"><span class="muted">Folder</span><span>${escapeHtml(item.folder)}</span></div>
+      <div class="checkout-row"><span class="muted">Date</span><span>${escapeHtml(formatDateLabel(item.purchasedAt))}</span></div>
+      <div class="checkout-row"><span class="muted">Status</span><span>${escapeHtml(item.status)}</span></div>
+      <div class="checkout-total"><span>Paid</span><span>${formatMMK(item.price)}</span></div>
+    </div>
+  `;
+  modal.classList.remove("hidden");
+}
+
+function openMoveFolderModal(itemId) {
+  const idx = state.warehouse.findIndex((x) => x.id === itemId);
+  if (idx < 0) return;
+  const current = normalizeWarehouseItem(state.warehouse[idx], idx);
+
+  const modal = document.getElementById("utilityModal");
+  modal.querySelector(".modal-card").classList.remove("lightbox-card");
+  document.getElementById("modalTitle").textContent = "Move to Folder";
+  document.getElementById("modalBody").innerHTML = `
+    <div class="chips" style="margin-bottom:10px">
+      ${["Personal", "Resell", "Gift"].map((f) => `<button type="button" class="chip" data-pick-folder="${f}">${f}</button>`).join("")}
+    </div>
+    <input id="customFolderInput" class="input" value="${escapeHtml(current.folder)}" placeholder="Folder name..." />
+    <button type="button" id="saveFolderBtn" class="btn btn-accent" style="width:100%">Save Folder</button>
+  `;
+  modal.classList.remove("hidden");
+
+  document.querySelectorAll("[data-pick-folder]").forEach((btn) => {
+    btn.onclick = () => {
+      document.getElementById("customFolderInput").value = btn.dataset.pickFolder;
+    };
+  });
+
+  document.getElementById("saveFolderBtn").onclick = () => {
+    const folder = document.getElementById("customFolderInput").value.trim() || "Personal";
+    state.warehouse[idx] = { ...current, folder };
+    state.warehouseFolder = folder;
+    saveState();
+    modal.classList.add("hidden");
+    render();
   };
 }
 
@@ -667,8 +820,55 @@ function toggleReplyReaction(reply, key) {
 }
 
 function bindScreenEvents() {
+  // Warehouse controls
+  document.querySelectorAll("[data-wh-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.warehouseFilter = btn.dataset.whTab;
+      saveState();
+      render();
+    });
+  });
+
+  document.querySelectorAll("[data-wh-cat]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.warehouseCategory = btn.dataset.whCat;
+      saveState();
+      render();
+    });
+  });
+
+  document.querySelectorAll("[data-wh-folder]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.warehouseFolder = btn.dataset.whFolder;
+      saveState();
+      render();
+    });
+  });
+
+  document.querySelectorAll("[data-wh-detail]").forEach((btn) => {
+    btn.addEventListener("click", () => openWarehouseReceiptModal(btn.dataset.whDetail));
+  });
+
+  document.querySelectorAll("[data-wh-folder-edit]").forEach((btn) => {
+    btn.addEventListener("click", () => openMoveFolderModal(btn.dataset.whFolderEdit));
+  });
+
+  document.querySelectorAll("[data-wh-complete]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const idx = state.warehouse.findIndex((x) => x.id === btn.dataset.whComplete);
+      if (idx < 0) return;
+      state.warehouse[idx] = {
+        ...normalizeWarehouseItem(state.warehouse[idx], idx),
+        status: "Completed"
+      };
+      saveState();
+      render();
+    });
+  });
+
+  // Home & post controls
   const openCreateBtn = document.getElementById("openCreatePostBtn");
-  if (openCreateBtn) openCreatePostBtn.addEventListener("click", openCreatePostModal);
+  if (openCreateBtn) openCreateBtn.addEventListener("click", openCreatePostModal);
 
   const backSellerBtn = document.getElementById("backToFeedFromAccountBtn");
   if (backSellerBtn) {
