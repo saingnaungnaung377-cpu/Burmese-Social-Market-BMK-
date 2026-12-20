@@ -1,34 +1,60 @@
 const BMK_DATA = {
-  products: [
+  posts: [
     {
       id: "p1",
+      type: "photo",
       seller: "Aye Chan Moe",
-      titleMy: "ရှမ်းကော်ဖီ လာပြီ! Fresh Shan coffee",
-      titleEn: "Fresh Shan Coffee",
-      price: 22000,
-      category: "Food",
+      time: "2h",
+      privacy: "Public",
       city: "Yangon",
-      emoji: "☕"
+      category: "Food",
+      captionMy: "ရှမ်းကော်ဖီ လာပြီ! Fresh Shan coffee — အရသာကောင်းပြီး လတ်ဆတ်ပါတယ်။",
+      captionEn: "Fresh Shan coffee just arrived! Rich aroma and locally roasted.",
+      price: 22000,
+      mediaUrl: "https://images.unsplash.com/photo-1509042239860-f550ce710b93?auto=format&fit=crop&w=900&q=80",
+      mediaEmoji: "☕",
+      reactions: { like: 18, love: 9, haha: 1, angry: 0 },
+      comments: [
+        { author: "Ko Zaw", text: "တစ်ထုပ် ဘယ်လောက်လဲ ညီမ?" }
+      ],
+      shares: 4
     },
     {
       id: "p2",
+      type: "video",
       seller: "Ko Zaw Htet",
-      titleMy: "ရန်ကုန် ဖိနပ် အသစ်",
-      titleEn: "Yangon Running Shoes",
-      price: 45000,
-      category: "Fashion",
+      time: "4h",
+      privacy: "Public",
       city: "Yangon",
-      emoji: "👟"
+      category: "Fashion",
+      captionMy: "ရန်ကုန် ဖိနပ် အသစ် — ပြေးရလွယ်ပြီး ခြေထောက်ပေါ့ပါးတဲ့ video review ကြည့်ပါ။",
+      captionEn: "New Yangon running shoes — quick video demo of flexibility and comfort.",
+      price: 45000,
+      mediaUrl: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4",
+      posterUrl: "https://images.unsplash.com/photo-1542291026-7eec264c27ff?auto=format&fit=crop&w=900&q=80",
+      mediaEmoji: "👟",
+      reactions: { like: 31, love: 7, haha: 4, angry: 0 },
+      comments: [
+        { author: "May Thida", text: "Size 39 ရှိသေးလား?" }
+      ],
+      shares: 11
     },
     {
       id: "p3",
+      type: "photo",
       seller: "Mandalay Craft",
-      titleMy: "မန္တလေး ကျွန်းစားပွဲ",
-      titleEn: "Mandalay Teak Table",
-      price: 280000,
-      category: "Electronics",
+      time: "1d",
+      privacy: "Public",
       city: "Mandalay",
-      emoji: "🪑"
+      category: "Furniture",
+      captionMy: "မန္တလေး ကျွန်းစားပွဲ — ခိုင်ခံ့တဲ့ ကျွန်းသားစစ်စစ်၊ ဧည့်ခန်းအတွက် အလွန်လှတယ်။",
+      captionEn: "Mandalay solid teak table — durable craftsmanship for living rooms.",
+      price: 280000,
+      mediaUrl: "https://images.unsplash.com/photo-1538688525198-9b88f6f53126?auto=format&fit=crop&w=900&q=80",
+      mediaEmoji: "🪑",
+      reactions: { like: 14, love: 12, haha: 0, angry: 1 },
+      comments: [],
+      shares: 6
     }
   ],
   auction: {
