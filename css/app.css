@@ -415,8 +415,9 @@ body {
   background: var(--surface);
   color: var(--text);
   border-radius: 999px;
-  padding: 2px 8px;
+  padding: 4px 9px;
   font-size: 11px;
+  font-family: inherit;
   cursor: pointer;
 }
 
@@ -481,6 +482,13 @@ body {
   margin-top: 8px;
 }
 
+.warehouse-group-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--muted);
+  margin: 4px 2px 0;
+}
+
 .warehouse-item-meta {
   display: flex;
   flex-wrap: wrap;
@@ -507,11 +515,64 @@ body.dark .status-badge.done {
   color: #7ee2a8;
 }
 
-.warehouse-controls {
-  display: flex;
-  flex-wrap: wrap;
+.warehouse-action-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
   gap: 6px;
   margin-top: 10px;
+}
+
+.wh-act-btn {
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  border-radius: 8px;
+  padding: 7px 8px;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  text-align: center;
+}
+
+.wh-act-btn.primary {
+  background: var(--primary);
+  color: #fff;
+  border-color: var(--primary);
+}
+
+.wh-act-btn.accent {
+  background: var(--accent);
+  color: #fff;
+  border-color: var(--accent);
+}
+
+.wh-act-btn.box {
+  background: #fff3cd;
+  color: #7a4f01;
+  border-color: #f0c36d;
+}
+
+body.dark .wh-act-btn.box {
+  background: #3d3110;
+  color: #ffd666;
+  border-color: #7a5c14;
+}
+
+.box-draft-banner {
+  border: 1.5px dashed var(--accent);
+  background: var(--soft);
+}
+
+.box-check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bg);
+  margin-bottom: 6px;
+  font-size: 13px;
 }
 
 .card-row {
