@@ -1,6 +1,6 @@
 const SESSION_KEY = "bmk_session_v1";
-const STATE_KEY = "bmk_state_v6";
-const PREV_STATE_KEY = "bmk_state_v5";
+const STATE_KEY = "bmk_state_v7";
+const PREV_STATE_KEYS = ["bmk_state_v6", "bmk_state_v5"];
 const MAX_VIDEO_SECONDS = 180;
 
 const session = JSON.parse(localStorage.getItem(SESSION_KEY) || "null");
@@ -27,9 +27,9 @@ const defaultState = {
   dark: false,
   tab: "home",
   filterType: "all",
-  warehouseFilter: "all", // all | date | category | folder
+  warehouseFilter: "auto", // auto | folder | category | date
+  warehouseFolder: "All",
   warehouseCategory: "All",
-  warehouseFolder: "Personal",
   search: "",
   availableMMK: 500000,
   reservedMMK: 0,
@@ -42,6 +42,8 @@ const defaultState = {
   followedSellers: [],
   savedIds: [],
   warehouse: [],
+  boxDraftIds: [], // items selected for Box Auction (must be >= 2)
+  auctionLots: [], // { id, mode: 'single' | 'box', title, seller, itemsCount, secretItems, basePrice, startPrice, highestBid, bids, createdAt }
   auction: cloneData(BMK_DATA.auction),
   chats: cloneData(BMK_DATA.chats),
   notifications: cloneData(BMK_DATA.notifications)
@@ -53,22 +55,33 @@ function normalizeWarehouseItem(item, index) {
     title: item.title || "Item",
     price: Number(item.price || 0),
     emoji: item.emoji || "📦",
+    mediaUrl: item.mediaUrl || "",
     seller: item.seller || "BMK Seller",
     city: item.city || "Myanmar",
     category: item.category || "General",
-    folder: item.folder || "Personal",
-    status: item.status || "In Warehouse", // In Warehouse | Ready to Ship | Completed
+    folder: item.folder || "", // empty -> auto-group by category
+    status: item.status || "In Warehouse", // In Warehouse | Withdrawn | Listed Resell | In Auction | In Box Auction
     purchasedAt: item.purchasedAt || new Date().toISOString()
   };
 }
 
 function loadState() {
   try {
-    const raw =
-      localStorage.getItem(STATE_KEY) || localStorage.getItem(PREV_STATE_KEY) || "{}";
-    const saved = JSON.parse(raw);
+    let raw = localStorage.getItem(STATE_KEY);
+    if (!raw) {
+      for (const k of PREV_STATE_KEYS) {
+        const candidate = localStorage.getItem(k);
+        if (candidate) {
+          raw = candidate;
+          break;
+        }
+      }
+    }
+    const saved = JSON.parse(raw || "{}");
     const merged = { ...cloneData(defaultState), ...saved };
     merged.warehouse = (merged.warehouse || []).map(normalizeWarehouseItem);
+    merged.boxDraftIds = Array.isArray(merged.boxDraftIds) ? merged.boxDraftIds : [];
+    merged.auctionLots = Array.isArray(merged.auctionLots) ? merged.auctionLots : [];
     return merged;
   } catch {
     return cloneData(defaultState);
@@ -166,6 +179,7 @@ function renderPostCard(p, options = {}) {
   const totalReact = getTotalReactions(p);
   const totalComments = countCommentsAndReplies(p);
   const sellerInfo = getSellerInfo(p.seller);
+  const audienceTag = p.audience === "friend" ? "👥 Friend Only" : "🌐 Public";
 
   const mediaHtml =
     p.type === "video"
@@ -182,16 +196,18 @@ function renderPostCard(p, options = {}) {
           oncontextmenu="return false;"
         ></video>
       `
-      : `
-        <img
-          class="fb-media clickable-photo"
-          src="${escapeHtml(p.mediaUrl)}"
-          data-photo-url="${escapeHtml(p.mediaUrl)}"
-          data-photo-name="bmk-${escapeHtml(p.id)}.jpg"
-          alt="${escapeHtml(p.category)}"
-          loading="lazy"
-        />
-      `;
+      : p.mediaUrl
+        ? `
+          <img
+            class="fb-media clickable-photo"
+            src="${escapeHtml(p.mediaUrl)}"
+            data-photo-url="${escapeHtml(p.mediaUrl)}"
+            data-photo-name="bmk-${escapeHtml(p.id)}.jpg"
+            alt="${escapeHtml(p.category)}"
+            loading="lazy"
+          />
+        `
+        : `<div style="padding:36px;color:#fff;font-size:48px">${escapeHtml(p.mediaEmoji || "📦")}</div>`;
 
   const videoLinkBarHtml =
     p.type === "video"
@@ -207,7 +223,7 @@ function renderPostCard(p, options = {}) {
     <img class="avatar-img" src="${escapeHtml(sellerInfo.avatarUrl)}" alt="${escapeHtml(p.seller)}" />
     <div>
       <strong>${escapeHtml(p.seller)}</strong>
-      <div class="muted">${escapeHtml(p.time)} · ${escapeHtml(p.city)} · ${escapeHtml(p.privacy)}</div>
+      <div class="muted">${escapeHtml(p.time)} · ${escapeHtml(p.city)} · ${escapeHtml(audienceTag)}</div>
     </div>
   `;
 
@@ -283,7 +299,7 @@ function renderPostCard(p, options = {}) {
     <article class="card fb-post" data-post-id="${p.id}">
       <div class="fb-post-head">
         ${authorHeadHtml}
-        <span class="type-pill">${p.type === "video" ? "🎥 Video" : "🖼️ Photo"}</span>
+        <span class="type-pill">${p.resale ? "🏷️ Resell" : p.type === "video" ? "🎥 Video" : "🖼️ Photo"}</span>
       </div>
       <div class="fb-caption">${escapeHtml(state.lang === "my" ? p.captionMy : p.captionEn)}</div>
       <div class="fb-price-bar">
@@ -398,98 +414,164 @@ function renderHome() {
   `;
 }
 
-function renderWarehouse() {
-  const items = state.warehouse.map(normalizeWarehouseItem);
-  const totalCount = items.length;
-  const activeCount = items.filter((i) => i.status !== "Completed").length;
-  const totalSpent = items.reduce((sum, i) => sum + Number(i.price || 0), 0);
+function getWarehouseGroupLabel(item) {
+  return item.folder && item.folder.trim() ? `📁 ${item.folder.trim()}` : `🏷️ ${item.category || "General"} (Auto)`;
+}
 
-  const tabs = [
-    { key: "all", label: "All" },
-    { key: "date", label: "By date" },
-    { key: "category", label: "By category" },
-    { key: "folder", label: "📁 My folder" }
+function renderWarehouse() {
+  const allItems = state.warehouse.map(normalizeWarehouseItem);
+  // Hidden once listed for resale, auction, or box auction
+  const visibleItems = allItems.filter(
+    (i) => !["Listed Resell", "In Auction", "In Box Auction"].includes(i.status)
+  );
+
+  const totalSpent = visibleItems.reduce((sum, i) => sum + Number(i.price || 0), 0);
+  const boxDraftCount = state.boxDraftIds.filter((id) => visibleItems.some((i) => i.id === id)).length;
+
+  const filterTabs = [
+    { key: "auto", label: "Auto / Folder" },
+    { key: "folder", label: "My Folders" },
+    { key: "category", label: "By Category" },
+    { key: "date", label: "By Date" }
   ];
 
-  const categories = ["All", ...new Set(items.map((i) => i.category))];
-  const folders = ["Personal", "Resell", "Gift", ...new Set(items.map((i) => i.folder))];
-  const uniqueFolders = [...new Set(folders)];
+  const customFolders = [...new Set(visibleItems.map((i) => i.folder).filter(Boolean))];
+  const categories = ["All", ...new Set(visibleItems.map((i) => i.category))];
 
-  let list = items.slice();
-  if (state.warehouseFilter === "date") {
+  let subBar = "";
+  let list = visibleItems.slice();
+
+  if (state.warehouseFilter === "folder") {
+    const folderOpts = ["All", ...customFolders];
+    subBar = `<div class="chips">${folderOpts.map((f) => `<button type="button" class="chip ${state.warehouseFolder === f ? "active" : ""}" data-wh-folder="${escapeHtml(f)}">📁 ${escapeHtml(f)}</button>`).join("")}</div>`;
+    if (state.warehouseFolder !== "All") list = list.filter((i) => i.folder === state.warehouseFolder);
+  } else if (state.warehouseFilter === "category") {
+    subBar = `<div class="chips">${categories.map((c) => `<button type="button" class="chip ${state.warehouseCategory === c ? "active" : ""}" data-wh-cat="${escapeHtml(c)}">${escapeHtml(c)}</button>`).join("")}</div>`;
+    if (state.warehouseCategory !== "All") list = list.filter((i) => i.category === state.warehouseCategory);
+  } else if (state.warehouseFilter === "date") {
     list.sort((a, b) => new Date(b.purchasedAt) - new Date(a.purchasedAt));
-  } else if (state.warehouseFilter === "category" && state.warehouseCategory !== "All") {
-    list = list.filter((i) => i.category === state.warehouseCategory);
-  } else if (state.warehouseFilter === "folder") {
-    list = list.filter((i) => i.folder === state.warehouseFolder);
   }
 
-  const subFilterHtml =
-    state.warehouseFilter === "category"
-      ? `<div class="chips">${categories.map((c) => `<button type="button" class="chip ${state.warehouseCategory === c ? "active" : ""}" data-wh-cat="${escapeHtml(c)}">${escapeHtml(c)}</button>`).join("")}</div>`
-      : state.warehouseFilter === "folder"
-        ? `<div class="chips">${uniqueFolders.map((f) => `<button type="button" class="chip ${state.warehouseFolder === f ? "active" : ""}" data-wh-folder="${escapeHtml(f)}">📁 ${escapeHtml(f)}</button>`).join("")}</div>`
-        : "";
-
-  const itemsHtml = list.length
-    ? list.map((item) => `
-        <article class="card card-row">
-          <div class="thumb">${escapeHtml(item.emoji)}</div>
-          <div style="flex:1">
-            <strong>${escapeHtml(item.title)}</strong>
-            <div class="price">${formatMMK(item.price)}</div>
-            <div class="warehouse-item-meta">
-              <span class="status-badge ${item.status === "Completed" ? "done" : ""}">${escapeHtml(item.status)}</span>
-              <span class="type-pill">📁 ${escapeHtml(item.folder)}</span>
-              <span class="type-pill">${escapeHtml(item.category)}</span>
-              <span class="muted">${escapeHtml(formatDateLabel(item.purchasedAt))}</span>
-            </div>
-            <div class="warehouse-controls">
-              <button type="button" class="mini-react-btn" data-wh-detail="${escapeHtml(item.id)}">Receipt</button>
-              <button type="button" class="mini-react-btn" data-wh-folder-edit="${escapeHtml(item.id)}">Move Folder</button>
-              ${
-                item.status !== "Completed"
-                  ? `<button type="button" class="mini-react-btn active" data-wh-complete="${escapeHtml(item.id)}">Confirm Received</button>`
-                  : ""
-              }
-            </div>
+  const boxBannerHtml =
+    boxDraftCount > 0
+      ? `
+        <div class="card box-draft-banner">
+          <strong>📦 Box လေလံ Draft (${boxDraftCount} မျိုး)</strong>
+          <div class="muted" style="margin-top:4px">
+            ${boxDraftCount < 2 ? "၂ မျိုးနဲ့အထက် ရှိမှ Box လေလံတင်ခွင့်ရမယ်။" : "Box ဈေးကို စုစုပေါင်း 20% - 50% ကြား သတ်မှတ်ပြီး လေလံတင်နိုင်ပါပြီ။"}
           </div>
-        </article>
+          <div style="display:flex;gap:8px;margin-top:10px">
+            <button type="button" id="openBoxAuctionBtn" class="btn btn-primary" style="flex:1">Box လေလံတင်မည်</button>
+            <button type="button" id="clearBoxDraftBtn" class="btn btn-outline">Clear</button>
+          </div>
+        </div>
+      `
+      : "";
+
+  // Group items by folder (if set) or auto category
+  const groups = new Map();
+  list.forEach((item) => {
+    const key = getWarehouseGroupLabel(item);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(item);
+  });
+
+  const groupedHtml = groups.size
+    ? [...groups.entries()].map(([groupName, groupItems]) => `
+        <div class="warehouse-group-title">${escapeHtml(groupName)} (${groupItems.length})</div>
+        ${groupItems.map((item) => {
+          const inBox = state.boxDraftIds.includes(item.id);
+          const isWithdrawn = item.status === "Withdrawn";
+          return `
+            <article class="card card-row">
+              <div class="thumb">${escapeHtml(item.emoji)}</div>
+              <div style="flex:1">
+                <strong>${escapeHtml(item.title)}</strong>
+                <div class="price">ဝယ်ရင်း: ${formatMMK(item.price)}</div>
+                <div class="warehouse-item-meta">
+                  <span class="status-badge ${isWithdrawn ? "done" : ""}">${escapeHtml(item.status)}</span>
+                  <span class="type-pill">${escapeHtml(item.category)}</span>
+                  <span class="type-pill">${item.folder ? `📁 ${escapeHtml(item.folder)}` : "Auto Category"}</span>
+                  <span class="muted">${escapeHtml(formatDateLabel(item.purchasedAt))}</span>
+                </div>
+
+                <div class="warehouse-action-grid">
+                  <button type="button" class="wh-act-btn" data-wh-withdraw="${escapeHtml(item.id)}">1. ပစ္စည်းထုတ်ယူမယ်</button>
+                  <button type="button" class="wh-act-btn accent" data-wh-resell="${escapeHtml(item.id)}">2. ပြန်ရောင်းမည်</button>
+                  <button type="button" class="wh-act-btn primary" data-wh-auction="${escapeHtml(item.id)}">3. လေလံတင်မယ်</button>
+                  <button type="button" class="wh-act-btn box" data-wh-box-add="${escapeHtml(item.id)}">
+                    ${inBox ? "4. Box ထဲမှာ ✓" : "4. Box ပုံစံနဲ့လေလံတင်မယ်"}
+                  </button>
+                </div>
+
+                <div style="margin-top:6px">
+                  <button type="button" class="mini-react-btn" data-wh-folder-edit="${escapeHtml(item.id)}">📁 Folder သတ်မှတ်/ပြောင်း</button>
+                </div>
+              </div>
+            </article>
+          `;
+        }).join("")}
       `).join("")
     : `
       <div class="card">
-        <p class="muted" style="margin:0">
-          ${state.lang === "my" ? "ပင်မစာမျက်နှာမှာ ဝယ်ပြီးရင် ဒီမှာ ပေါ်လာမယ်။" : "Nothing yet — buy something on Home and it appears here."}
-        </p>
+        <p class="muted" style="margin:0">Warehouse ထဲမှာ ပစ္စည်းမရှိပါ (သို့မဟုတ် Resale / Auction ထဲ တင်ပြီးပါပြီ)။</p>
       </div>
     `;
 
   return `
     <div class="card">
       <h3 style="margin:0">${state.lang === "my" ? "သိုလှောင်ရုံ (Warehouse)" : "Warehouse"}</h3>
-      <div class="muted">Completed purchases & saved inventory</div>
       <div class="warehouse-stats">
-        <div class="stat-box"><span class="muted">Items</span><strong>${totalCount}</strong></div>
-        <div class="stat-box"><span class="muted">Active</span><strong>${activeCount}</strong></div>
-        <div class="stat-box"><span class="muted">Total</span><strong>${formatMMK(totalSpent)}</strong></div>
+        <div class="stat-box"><span class="muted">Items</span><strong>${visibleItems.length}</strong></div>
+        <div class="stat-box"><span class="muted">Box Draft</span><strong>${boxDraftCount}</strong></div>
+        <div class="stat-box"><span class="muted">Value</span><strong>${formatMMK(totalSpent)}</strong></div>
       </div>
     </div>
-
     <div class="chips">
-      ${tabs.map((t) => `<button type="button" class="chip ${state.warehouseFilter === t.key ? "active" : ""}" data-wh-tab="${t.key}">${t.label}</button>`).join("")}
+      ${filterTabs.map((t) => `<button type="button" class="chip ${state.warehouseFilter === t.key ? "active" : ""}" data-wh-tab="${t.key}">${t.label}</button>`).join("")}
     </div>
-    ${subFilterHtml}
-    ${itemsHtml}
+    ${subBar}
+    ${boxBannerHtml}
+    ${groupedHtml}
   `;
 }
 
 function renderAuction() {
   const a = state.auction;
+  const me = session.name || "Demo Member";
+
+  const lotsHtml = state.auctionLots.map((lot) => {
+    const isOwner = lot.seller === me;
+    const secretListHtml =
+      lot.mode === "box"
+        ? isOwner
+          ? `<div class="muted" style="margin-top:6px">🔒 Owner Secret Contents: ${(lot.secretItems || []).map((x) => escapeHtml(x.title)).join(", ")}</div>`
+          : `<div class="muted" style="margin-top:6px">📦 Mystery Box · ပစ္စည်း ${lot.itemsCount} မျိုး ပါဝင်သည် (အတွင်းပစ္စည်းကို ရောင်းသူသာ ကြည့်နိုင်သည်)</div>`
+        : "";
+
+    return `
+      <div class="card">
+        <div class="card-row">
+          <div>
+            <strong>${lot.mode === "box" ? "📦 Box Auction" : "🔨 Single Auction"} · ${escapeHtml(lot.title)}</strong>
+            <div class="muted">Seller: ${escapeHtml(lot.seller)} · Start: ${formatMMK(lot.startPrice)} · Highest: ${formatMMK(lot.highestBid)}</div>
+            ${secretListHtml}
+          </div>
+        </div>
+        <div style="margin-top:10px;display:flex;gap:8px">
+          <input type="number" class="input bid-lot-input" data-lot-id="${escapeHtml(lot.id)}" style="margin-bottom:0" placeholder="Bid (MMK)" min="${lot.highestBid + 1000}" step="1000" />
+          <button type="button" class="btn btn-primary" data-bid-lot="${escapeHtml(lot.id)}">Bid</button>
+        </div>
+      </div>
+    `;
+  }).join("");
+
   return `
     <div class="card wallet-banner">
       <div class="stat-box"><span class="muted">Available</span><strong>${formatMMK(state.availableMMK)}</strong></div>
       <div class="stat-box"><span class="muted">Reserved</span><strong>${formatMMK(state.reservedMMK)}</strong></div>
     </div>
+    ${lotsHtml}
     <div class="card">
       <strong>${escapeHtml(a.item)}</strong>
       <div class="muted">Seller: ${escapeHtml(a.seller)} · Highest: ${formatMMK(a.highestBid)}</div>
@@ -518,14 +600,17 @@ function renderChat() {
 }
 
 function renderAccount() {
+  const me = session.name || "Demo Member";
+  const myPosts = state.posts.filter((p) => p.seller === me);
   const savedPosts = state.posts.filter((p) => state.savedIds.includes(p.id));
-  const myInfo = getSellerInfo(session.name);
+  const myInfo = getSellerInfo(me);
+
   return `
     <div class="card">
       <div class="fb-author-wrap" style="cursor:default">
         <img class="avatar-img lg" src="${escapeHtml(myInfo.avatarUrl)}" alt="Profile" />
         <div>
-          <strong>${escapeHtml(session.name || "Member")}</strong>
+          <strong>${escapeHtml(me)}</strong>
           <div class="muted">${escapeHtml(session.contact || "Guest mode")}</div>
         </div>
       </div>
@@ -534,6 +619,10 @@ function renderAccount() {
         <button type="button" class="btn btn-outline" data-open-modal="settings">Settings</button>
         <button type="button" id="logoutBtn" class="btn btn-primary">Log out</button>
       </div>
+    </div>
+    <div class="card">
+      <strong>My Listed / Resell Posts (${myPosts.length})</strong>
+      ${myPosts.map((p) => `<div class="muted" style="margin-top:8px">${escapeHtml(p.mediaEmoji)} ${escapeHtml(p.captionMy)} · <span class="price">${formatMMK(p.price)}</span> (${p.audience === "friend" ? "Friend" : "Public"})</div>`).join("") || `<div class="muted" style="margin-top:6px">တင်ထားတဲ့ Post မရှိသေးပါ။</div>`}
     </div>
     <div class="card">
       <strong>Saved Posts (${savedPosts.length})</strong>
@@ -629,6 +718,7 @@ function openCreatePostModal() {
       seller: author,
       time: "Just now",
       privacy: "Public",
+      audience: "public",
       city,
       category: "General",
       captionMy: caption,
@@ -725,10 +815,11 @@ function openBuyConfirmModal(postId) {
           title: titleText,
           price: post.price,
           emoji: post.mediaEmoji || "📦",
+          mediaUrl: post.mediaUrl || "",
           seller: post.seller,
           city: post.city,
           category: post.category || "General",
-          folder: "Personal",
+          folder: "", // auto-group by category until user sets a custom folder
           status: "In Warehouse",
           purchasedAt: new Date().toISOString()
         },
@@ -742,24 +833,197 @@ function openBuyConfirmModal(postId) {
   };
 }
 
-function openWarehouseReceiptModal(itemId) {
-  const item = state.warehouse.map(normalizeWarehouseItem).find((x) => x.id === itemId);
-  if (!item) return;
+function openResellModal(itemId) {
+  const idx = state.warehouse.findIndex((x) => x.id === itemId);
+  if (idx < 0) return;
+  const item = normalizeWarehouseItem(state.warehouse[idx], idx);
+
   const modal = document.getElementById("utilityModal");
   modal.querySelector(".modal-card").classList.remove("lightbox-card");
-  document.getElementById("modalTitle").textContent = "Warehouse Receipt";
+  document.getElementById("modalTitle").textContent = "ပြန်ရောင်းရန် သတ်မှတ်ချက်";
   document.getElementById("modalBody").innerHTML = `
     <div class="checkout-summary">
-      <div class="checkout-row"><span class="muted">Item</span><strong>${escapeHtml(item.title)}</strong></div>
-      <div class="checkout-row"><span class="muted">Seller</span><span>${escapeHtml(item.seller)} (${escapeHtml(item.city)})</span></div>
-      <div class="checkout-row"><span class="muted">Category</span><span>${escapeHtml(item.category)}</span></div>
-      <div class="checkout-row"><span class="muted">Folder</span><span>${escapeHtml(item.folder)}</span></div>
-      <div class="checkout-row"><span class="muted">Date</span><span>${escapeHtml(formatDateLabel(item.purchasedAt))}</span></div>
-      <div class="checkout-row"><span class="muted">Status</span><span>${escapeHtml(item.status)}</span></div>
-      <div class="checkout-total"><span>Paid</span><span>${formatMMK(item.price)}</span></div>
+      <div class="checkout-row"><span class="muted">ပစ္စည်း</span><strong>${escapeHtml(item.title)}</strong></div>
+      <div class="checkout-row"><span class="muted">ဝယ်ရင်းဈေး</span><span>${formatMMK(item.price)}</span></div>
     </div>
+    <label class="muted">ပြန်ရောင်းမည့် ဈေးနှုန်း (MMK)</label>
+    <input id="resellPriceInput" type="number" class="input" value="${item.price}" min="1000" step="500" />
+    <label class="muted">ရောင်းချမည့် အုပ်စု</label>
+    <select id="resellAudienceSelect" class="input">
+      <option value="public">Public (အများပြည်သူသို့ ရောင်းမည်)</option>
+      <option value="friend">Friend (မိတ်ဆွေများကိုသာ ရောင်းမည်)</option>
+    </select>
+    <div id="resellErr" class="error-text hidden"></div>
+    <button type="button" id="confirmResellBtn" class="btn btn-accent" style="width:100%">တင်မည် (Warehouse မှ ဖျောက်မည်)</button>
   `;
   modal.classList.remove("hidden");
+
+  document.getElementById("confirmResellBtn").onclick = () => {
+    const price = Number(document.getElementById("resellPriceInput").value || 0);
+    const audience = document.getElementById("resellAudienceSelect").value;
+    const errEl = document.getElementById("resellErr");
+    if (!price || price <= 0) {
+      errEl.textContent = "မှန်ကန်သော ရောင်းဈေး ထည့်ပေးပါ။";
+      errEl.classList.remove("hidden");
+      return;
+    }
+
+    const me = session.name || "Demo Member";
+    state.warehouse[idx] = { ...item, status: "Listed Resell" };
+    state.boxDraftIds = state.boxDraftIds.filter((id) => id !== item.id);
+
+    state.posts.unshift({
+      id: `p_resell_${Date.now()}`,
+      type: "photo",
+      resale: true,
+      seller: me,
+      time: "Just now",
+      privacy: audience === "friend" ? "Friends" : "Public",
+      audience,
+      city: item.city || "Yangon",
+      category: item.category || "General",
+      captionMy: `[ပြန်ရောင်းမည်] ${item.title}`,
+      captionEn: `[Resell] ${item.title}`,
+      price,
+      mediaUrl: item.mediaUrl || "",
+      mediaEmoji: item.emoji || "🏷️",
+      reactions: { like: 0, love: 0, haha: 0, angry: 0 },
+      comments: [],
+      shares: 0
+    });
+
+    saveState();
+    modal.classList.add("hidden");
+    render();
+    alert("ပြန်ရောင်းရန် တင်ပြီးပါပြီ။ Warehouse မှ ဖျောက်ပြီး မိမိ Account နှင့် Feed တွင် ပြသထားပါသည်။");
+  };
+}
+
+function openSingleAuctionModal(itemId) {
+  const idx = state.warehouse.findIndex((x) => x.id === itemId);
+  if (idx < 0) return;
+  const item = normalizeWarehouseItem(state.warehouse[idx], idx);
+
+  const minPrice = Math.round(item.price * 0.2);
+  const maxPrice = Math.round(item.price * 0.5);
+
+  const modal = document.getElementById("utilityModal");
+  modal.querySelector(".modal-card").classList.remove("lightbox-card");
+  document.getElementById("modalTitle").textContent = "လေလံတင်ရန် (20% - 50%)";
+  document.getElementById("modalBody").innerHTML = `
+    <div class="checkout-summary">
+      <div class="checkout-row"><span class="muted">ပစ္စည်း</span><strong>${escapeHtml(item.title)}</strong></div>
+      <div class="checkout-row"><span class="muted">ဝယ်ရင်းဈေး</span><span>${formatMMK(item.price)}</span></div>
+      <div class="checkout-total"><span>ခွင့်ပြု လေလံဈေး</span><span>${formatMMK(minPrice)} – ${formatMMK(maxPrice)}</span></div>
+    </div>
+    <input id="auctionStartInput" type="number" class="input" value="${minPrice}" placeholder="လေလံစတင်ဈေး (MMK)" />
+    <div id="auctionErr" class="error-text hidden"></div>
+    <button type="button" id="confirmAuctionBtn" class="btn btn-primary" style="width:100%">လေလံစာမျက်နှာသို့ တင်မည်</button>
+  `;
+  modal.classList.remove("hidden");
+
+  document.getElementById("confirmAuctionBtn").onclick = () => {
+    const startPrice = Number(document.getElementById("auctionStartInput").value || 0);
+    const errEl = document.getElementById("auctionErr");
+    if (startPrice < minPrice || startPrice > maxPrice) {
+      errEl.textContent = `လေလံဈေးသည် ဝယ်ရင်းဈေး၏ 20% (${formatMMK(minPrice)}) နှင့် 50% (${formatMMK(maxPrice)}) ကြားသာ ဖြစ်ရမည်။`;
+      errEl.classList.remove("hidden");
+      return;
+    }
+
+    const me = session.name || "Demo Member";
+    state.warehouse[idx] = { ...item, status: "In Auction" };
+    state.boxDraftIds = state.boxDraftIds.filter((id) => id !== item.id);
+
+    state.auctionLots.unshift({
+      id: `lot_${Date.now()}`,
+      mode: "single",
+      title: item.title,
+      seller: me,
+      itemsCount: 1,
+      secretItems: [item],
+      basePrice: item.price,
+      startPrice,
+      highestBid: startPrice,
+      bids: [],
+      createdAt: new Date().toISOString()
+    });
+
+    saveState();
+    modal.classList.add("hidden");
+    state.tab = "auction";
+    render();
+  };
+}
+
+function openBoxAuctionModal() {
+  const visibleItems = state.warehouse
+    .map(normalizeWarehouseItem)
+    .filter((i) => !["Listed Resell", "In Auction", "In Box Auction"].includes(i.status));
+
+  const selectedItems = visibleItems.filter((i) => state.boxDraftIds.includes(i.id));
+  if (selectedItems.length < 2) {
+    alert("Box ပုံစံနဲ့ လေလံတင်ရန် ပစ္စည်း ၂ မျိုးနဲ့အထက် ရွေးချယ်ထားရပါမည်။");
+    return;
+  }
+
+  const totalBase = selectedItems.reduce((sum, x) => sum + Number(x.price || 0), 0);
+  const minPrice = Math.round(totalBase * 0.2);
+  const maxPrice = Math.round(totalBase * 0.5);
+
+  const modal = document.getElementById("utilityModal");
+  modal.querySelector(".modal-card").classList.remove("lightbox-card");
+  document.getElementById("modalTitle").textContent = `📦 Box လေလံ (${selectedItems.length} မျိုး)`;
+  document.getElementById("modalBody").innerHTML = `
+    <div class="checkout-summary">
+      <div class="checkout-row"><span class="muted">Box ထဲမှ ပစ္စည်းအရေအတွက်</span><strong>${selectedItems.length} မျိုး</strong></div>
+      <div class="checkout-row"><span class="muted">စုစုပေါင်း ဝယ်ရင်းဈေး</span><span>${formatMMK(totalBase)}</span></div>
+      <div class="checkout-total"><span>ခွင့်ပြု Box လေလံဈေး</span><span>${formatMMK(minPrice)} – ${formatMMK(maxPrice)}</span></div>
+    </div>
+    <div class="muted" style="margin-bottom:6px">ရောင်းသူသာ မြင်ရမည့် အတွင်းပစ္စည်းများ:</div>
+    ${selectedItems.map((x) => `<div class="box-check-row"><span>${escapeHtml(x.emoji)}</span><strong>${escapeHtml(x.title)}</strong></div>`).join("")}
+    <input id="boxAuctionPriceInput" type="number" class="input" style="margin-top:8px" value="${minPrice}" placeholder="Box လေလံစတင်ဈေး (MMK)" />
+    <div id="boxAuctionErr" class="error-text hidden"></div>
+    <button type="button" id="confirmBoxAuctionBtn" class="btn btn-primary" style="width:100%">Box လေလံတင်မည်</button>
+  `;
+  modal.classList.remove("hidden");
+
+  document.getElementById("confirmBoxAuctionBtn").onclick = () => {
+    const startPrice = Number(document.getElementById("boxAuctionPriceInput").value || 0);
+    const errEl = document.getElementById("boxAuctionErr");
+    if (startPrice < minPrice || startPrice > maxPrice) {
+      errEl.textContent = `Box လေလံဈေးသည် စုစုပေါင်းတန်ဖိုး၏ 20% (${formatMMK(minPrice)}) နှင့် 50% (${formatMMK(maxPrice)}) ကြားသာ ဖြစ်ရမည်။`;
+      errEl.classList.remove("hidden");
+      return;
+    }
+
+    const me = session.name || "Demo Member";
+    const idSet = new Set(selectedItems.map((x) => x.id));
+    state.warehouse = state.warehouse.map((raw, i) => {
+      const norm = normalizeWarehouseItem(raw, i);
+      return idSet.has(norm.id) ? { ...norm, status: "In Box Auction" } : norm;
+    });
+    state.boxDraftIds = [];
+
+    state.auctionLots.unshift({
+      id: `box_${Date.now()}`,
+      mode: "box",
+      title: `Mystery Box (${selectedItems.length} Items)`,
+      seller: me,
+      itemsCount: selectedItems.length,
+      secretItems: selectedItems,
+      basePrice: totalBase,
+      startPrice,
+      highestBid: startPrice,
+      bids: [],
+      createdAt: new Date().toISOString()
+    });
+
+    saveState();
+    modal.classList.add("hidden");
+    state.tab = "auction";
+    render();
+  };
 }
 
 function openMoveFolderModal(itemId) {
@@ -769,12 +1033,12 @@ function openMoveFolderModal(itemId) {
 
   const modal = document.getElementById("utilityModal");
   modal.querySelector(".modal-card").classList.remove("lightbox-card");
-  document.getElementById("modalTitle").textContent = "Move to Folder";
+  document.getElementById("modalTitle").textContent = "Folder သတ်မှတ် / ပြောင်းရန်";
   document.getElementById("modalBody").innerHTML = `
     <div class="chips" style="margin-bottom:10px">
-      ${["Personal", "Resell", "Gift"].map((f) => `<button type="button" class="chip" data-pick-folder="${f}">${f}</button>`).join("")}
+      ${["", "Personal", "Resell", "Gift"].map((f) => `<button type="button" class="chip" data-pick-folder="${f}">${f || "Auto Category"}</button>`).join("")}
     </div>
-    <input id="customFolderInput" class="input" value="${escapeHtml(current.folder)}" placeholder="Folder name..." />
+    <input id="customFolderInput" class="input" value="${escapeHtml(current.folder)}" placeholder="Folder name (ဗလာထားရင် Auto Category)..." />
     <button type="button" id="saveFolderBtn" class="btn btn-accent" style="width:100%">Save Folder</button>
   `;
   modal.classList.remove("hidden");
@@ -786,9 +1050,9 @@ function openMoveFolderModal(itemId) {
   });
 
   document.getElementById("saveFolderBtn").onclick = () => {
-    const folder = document.getElementById("customFolderInput").value.trim() || "Personal";
+    const folder = document.getElementById("customFolderInput").value.trim();
     state.warehouse[idx] = { ...current, folder };
-    state.warehouseFolder = folder;
+    if (folder) state.warehouseFolder = folder;
     saveState();
     modal.classList.add("hidden");
     render();
@@ -829,14 +1093,6 @@ function bindScreenEvents() {
     });
   });
 
-  document.querySelectorAll("[data-wh-cat]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.warehouseCategory = btn.dataset.whCat;
-      saveState();
-      render();
-    });
-  });
-
   document.querySelectorAll("[data-wh-folder]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.warehouseFolder = btn.dataset.whFolder;
@@ -845,22 +1101,81 @@ function bindScreenEvents() {
     });
   });
 
-  document.querySelectorAll("[data-wh-detail]").forEach((btn) => {
-    btn.addEventListener("click", () => openWarehouseReceiptModal(btn.dataset.whDetail));
+  document.querySelectorAll("[data-wh-cat]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.warehouseCategory = btn.dataset.whCat;
+      saveState();
+      render();
+    });
   });
 
   document.querySelectorAll("[data-wh-folder-edit]").forEach((btn) => {
     btn.addEventListener("click", () => openMoveFolderModal(btn.dataset.whFolderEdit));
   });
 
-  document.querySelectorAll("[data-wh-complete]").forEach((btn) => {
+  document.querySelectorAll("[data-wh-withdraw]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const idx = state.warehouse.findIndex((x) => x.id === btn.dataset.whComplete);
+      const id = btn.dataset.whWithdraw;
+      const idx = state.warehouse.findIndex((x) => x.id === id);
       if (idx < 0) return;
-      state.warehouse[idx] = {
-        ...normalizeWarehouseItem(state.warehouse[idx], idx),
-        status: "Completed"
-      };
+      state.warehouse[idx] = { ...normalizeWarehouseItem(state.warehouse[idx], idx), status: "Withdrawn" };
+      saveState();
+      render();
+      alert("ပစ္စည်းထုတ်ယူမှု မှတ်တမ်းတင်ပြီးပါပြီ (Withdrawn)။");
+    });
+  });
+
+  document.querySelectorAll("[data-wh-resell]").forEach((btn) => {
+    btn.addEventListener("click", () => openResellModal(btn.dataset.whResell));
+  });
+
+  document.querySelectorAll("[data-wh-auction]").forEach((btn) => {
+    btn.addEventListener("click", () => openSingleAuctionModal(btn.dataset.whAuction));
+  });
+
+  document.querySelectorAll("[data-wh-box-add]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.whBoxAdd;
+      const idx = state.boxDraftIds.indexOf(id);
+      if (idx >= 0) state.boxDraftIds.splice(idx, 1);
+      else state.boxDraftIds.push(id);
+      saveState();
+      render();
+    });
+  });
+
+  const openBoxBtn = document.getElementById("openBoxAuctionBtn");
+  if (openBoxBtn) openBoxBtn.addEventListener("click", openBoxAuctionModal);
+
+  const clearBoxBtn = document.getElementById("clearBoxDraftBtn");
+  if (clearBoxBtn) {
+    clearBoxBtn.addEventListener("click", () => {
+      state.boxDraftIds = [];
+      saveState();
+      render();
+    });
+  }
+
+  // Auction lot bidding
+  document.querySelectorAll("[data-bid-lot]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const lotId = btn.dataset.bidLot;
+      const lot = state.auctionLots.find((x) => x.id === lotId);
+      const input = document.querySelector(`.bid-lot-input[data-lot-id="${lotId}"]`);
+      const amount = Number(input && input.value);
+      if (!lot || !amount || amount <= lot.highestBid) {
+        alert(`လက်ရှိ လေလံဈေး (${formatMMK(lot ? lot.highestBid : 0)}) ထက် ပိုများတဲ့ ဈေးထည့်ပါ။`);
+        return;
+      }
+      if (state.availableMMK < amount) {
+        alert("Available balance မလုံလောက်ပါ။");
+        return;
+      }
+      const prevReserve = state.reservedMMK;
+      state.availableMMK = state.availableMMK + prevReserve - amount;
+      state.reservedMMK = amount;
+      lot.highestBid = amount;
+      lot.bids.push({ user: session.name || "Me", amount });
       saveState();
       render();
     });
