@@ -1,8 +1,8 @@
 const SESSION_KEY = "bmk_session_v1";
-const STATE_KEY = "bmk_state_v9";
-const PREV_STATE_KEYS = ["bmk_state_v8", "bmk_state_v7", "bmk_state_v6", "bmk_state_v5"];
+const STATE_KEY = "bmk_state_v10";
+const PREV_STATE_KEYS = ["bmk_state_v9", "bmk_state_v8", "bmk_state_v7", "bmk_state_v6", "bmk_state_v5"];
 const MAX_VIDEO_SECONDS = 180;
-const AUTO_RELEASE_MS = 3 * 60 * 60 * 1000; // 3 hours after courier confirms delivery
+const AUTO_RELEASE_MS = 3 * 60 * 60 * 1000;
 
 const session = JSON.parse(localStorage.getItem(SESSION_KEY) || "null");
 if (!session) {
@@ -23,6 +23,14 @@ function cloneData(obj) {
   return JSON.parse(JSON.stringify(obj));
 }
 
+const baseData = typeof BMK_DATA !== "undefined" ? BMK_DATA : {
+  sellers: {},
+  posts: [],
+  auction: { item: "Demo Auction Item", seller: "BMK Official", highestBid: 10000, bids: [] },
+  chats: [],
+  notifications: []
+};
+
 const defaultState = {
   lang: "my",
   dark: false,
@@ -37,10 +45,10 @@ const defaultState = {
   escrowMMK: 0,
   sellerWalletMMK: 0,
   bankPin: "123456",
-  sellers: cloneData(BMK_DATA.sellers || {}),
-  posts: cloneData(BMK_DATA.posts),
+  sellers: cloneData(baseData.sellers || {}),
+  posts: cloneData(baseData.posts || []),
   soldArchive: [],
-  escrowOrders: [], // { id, postId, buyer, seller, title, price, emoji, category, courier, trackingCode, status: 'Escrow Held' | 'Delivered Pending Auto-Release' | 'Dispute Review' | 'Released' | 'Refunded', deliveredAt, autoReleaseAt, complaintReason, officialNote, createdAt }
+  escrowOrders: [],
   userReactions: {},
   commentReactions: {},
   replyReactions: {},
@@ -49,9 +57,9 @@ const defaultState = {
   warehouse: [],
   boxDraftIds: [],
   auctionLots: [],
-  auction: cloneData(BMK_DATA.auction),
-  chats: cloneData(BMK_DATA.chats),
-  notifications: cloneData(BMK_DATA.notifications)
+  auction: cloneData(baseData.auction || {}),
+  chats: cloneData(baseData.chats || []),
+  notifications: cloneData(baseData.notifications || [])
 };
 
 function normalizeWarehouseItem(item, index) {
@@ -109,7 +117,7 @@ function saveState() {
 }
 
 function formatMMK(num) {
-  return `${Number(num).toLocaleString()} MMK`;
+  return `${Number(num || 0).toLocaleString()} MMK`;
 }
 
 function formatDateLabel(iso) {
@@ -167,7 +175,6 @@ function releaseEscrowToSeller(ord, noteText) {
   return true;
 }
 
-/* Auto-release after 3 hours if courier confirmed delivery & buyer took no action */
 function processAutoReleases(shouldRender = false) {
   const now = Date.now();
   let changed = false;
@@ -196,10 +203,12 @@ function processAutoReleases(shouldRender = false) {
 function applyShellPrefs() {
   document.body.classList.toggle("dark", state.dark);
   const disputeCount = state.escrowOrders.filter((o) => o.status === "Dispute Review").length;
-  const unread = state.notifications.filter((n) => n.unread).length + disputeCount;
+  const unread = (state.notifications || []).filter((n) => n.unread).length + disputeCount;
   const dot = document.getElementById("notifDot");
-  dot.textContent = unread;
-  dot.classList.toggle("hidden", unread === 0);
+  if (dot) {
+    dot.textContent = unread;
+    dot.classList.toggle("hidden", unread === 0);
+  }
 
   document.querySelectorAll(".nav-item").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.tab === state.tab);
@@ -211,12 +220,14 @@ function applyShellPrefs() {
       : state.lang === "my"
         ? "BMK · ပင်မစာမျက်နှာ"
         : "BMK · Feed",
-    warehouse: state.lang === "my" ? "သိုလှောင်ရုံ & Delivery" : "Warehouse",
+    warehouse: state.lang === "my" ? "သိုလှောင်ရုံ" : "Warehouse",
+    delivery: state.lang === "my" ? "Delivery Services" : "Delivery Services",
     auction: state.lang === "my" ? "လေလံဈေးကွက်" : "Auction",
     chat: state.lang === "my" ? "စကားပြောရန်" : "Chat",
     account: state.lang === "my" ? "အကောင့်" : "Account"
   };
-  document.getElementById("headerTitle").textContent = titles[state.tab] || "BMK";
+  const headerTitle = document.getElementById("headerTitle");
+  if (headerTitle) headerTitle.textContent = titles[state.tab] || "BMK";
 }
 
 function getTotalReactions(post) {
@@ -233,6 +244,7 @@ function renderPostCard(p, options = {}) {
   const totalComments = countCommentsAndReplies(p);
   const sellerInfo = getSellerInfo(p.seller);
   const audienceTag = p.audience === "friend" ? "👥 Friend Only" : "🌐 Public";
+  const r = p.reactions || { like: 0, love: 0, haha: 0, angry: 0 };
 
   const mediaHtml =
     p.type === "video"
@@ -295,19 +307,19 @@ function renderPostCard(p, options = {}) {
           ${(p.comments || []).map((c) => {
             const cr = c.reactions || { like: 0, love: 0, haha: 0, angry: 0 };
             const myCr = state.commentReactions[c.id];
-            const repliesHtml = (c.replies || []).map((r) => {
-              const rr = r.reactions || { like: 0, love: 0, haha: 0, angry: 0 };
-              const myRr = state.replyReactions[r.id];
+            const repliesHtml = (c.replies || []).map((rItem) => {
+              const rr = rItem.reactions || { like: 0, love: 0, haha: 0, angry: 0 };
+              const myRr = state.replyReactions[rItem.id];
               return `
                 <div class="reply-item">
                   <div class="comment-head">
-                    <strong>${escapeHtml(r.author)}</strong>
-                    <span class="muted">${escapeHtml(r.time || "now")}</span>
+                    <strong>${escapeHtml(rItem.author)}</strong>
+                    <span class="muted">${escapeHtml(rItem.time || "now")}</span>
                   </div>
-                  <div class="comment-body">${escapeHtml(r.text)}</div>
+                  <div class="comment-body">${escapeHtml(rItem.text)}</div>
                   <div class="comment-actions">
                     ${Object.entries(REACTIONS).map(([k, m]) => `
-                      <button type="button" class="mini-react-btn ${myRr === k ? "active" : ""}" data-reply-react="${c.id}:${r.id}:${k}">
+                      <button type="button" class="mini-react-btn ${myRr === k ? "active" : ""}" data-reply-react="${c.id}:${rItem.id}:${k}">
                         ${m.icon} ${rr[k] || 0}
                       </button>
                     `).join("")}
@@ -362,8 +374,8 @@ function renderPostCard(p, options = {}) {
       <div class="fb-media-wrap">${mediaHtml}</div>
       ${videoLinkBarHtml}
       <div class="fb-stats">
-        <span>👍 ${p.reactions.like} · ❤️ ${p.reactions.love} · 😂 ${p.reactions.haha} · 😡 ${p.reactions.angry} (${totalReact})</span>
-        <span>${totalComments} comments · ${p.shares} shares</span>
+        <span>👍 ${r.like || 0} · ❤️ ${r.love || 0} · 😂 ${r.haha || 0} · 😡 ${r.angry || 0} (${totalReact})</span>
+        <span>${totalComments} comments · ${p.shares || 0} shares</span>
       </div>
       <div class="fb-actions">
         <div class="reaction-picker-wrap">
@@ -453,11 +465,11 @@ function renderHome() {
     const matchType = state.filterType === "all" || p.type === state.filterType;
     const matchSearch =
       !q ||
-      p.captionMy.toLowerCase().includes(q) ||
-      p.captionEn.toLowerCase().includes(q) ||
-      p.seller.toLowerCase().includes(q) ||
-      p.city.toLowerCase().includes(q) ||
-      p.category.toLowerCase().includes(q);
+      (p.captionMy || "").toLowerCase().includes(q) ||
+      (p.captionEn || "").toLowerCase().includes(q) ||
+      (p.seller || "").toLowerCase().includes(q) ||
+      (p.city || "").toLowerCase().includes(q) ||
+      (p.category || "").toLowerCase().includes(q);
     return matchType && matchSearch;
   });
 
@@ -489,73 +501,6 @@ function getWarehouseGroupLabel(item) {
   return item.folder && item.folder.trim()
     ? `📁 ${item.folder.trim()}`
     : `🏷️ ${item.category || "General"} (Auto)`;
-}
-
-function renderDeliveryServicesCard() {
-  if (!state.escrowOrders.length) return "";
-  const me = session.name || "Demo Member";
-
-  return `
-    <div class="card">
-      <strong>🚚 Delivery Services & Escrow Auto-Release</strong>
-      <div class="muted">Delivery ပို့ပြီးကြောင်း အတည်ပြုပြီး ၃ နာရီအတွင်း ဝယ်သူမနှိပ်ရင် ရောင်းသူထံ အလိုလျောက် လွှဲမည်။</div>
-      ${state.escrowOrders.map((ord) => {
-        const isPendingAuto = ord.status === "Delivered Pending Auto-Release";
-        const badgeClass =
-          ord.status === "Released" || ord.status === "Refunded"
-            ? "done"
-            : ord.status === "Dispute Review"
-              ? "dispute"
-              : isPendingAuto
-                ? "courier"
-                : "";
-        const isBuyer = ord.buyer === me;
-        const canCourierConfirm = ord.status === "Escrow Held";
-        const canConfirm = isBuyer && (ord.status === "Escrow Held" || isPendingAuto || ord.status === "Dispute Review");
-        const canComplain = isBuyer && (ord.status === "Escrow Held" || isPendingAuto);
-        const canOfficialResolve = ord.status === "Dispute Review";
-
-        return `
-          <div class="sold-archive-row" style="flex-direction:column;align-items:stretch;gap:8px">
-            <div class="card-row">
-              <div>
-                <strong>${escapeHtml(ord.emoji || "📦")} ${escapeHtml(ord.title)}</strong>
-                <div class="muted">
-                  ${escapeHtml(ord.courier || "Pending Courier")} · ${escapeHtml(ord.trackingCode || "No Tracking")} · ${formatMMK(ord.price)}
-                </div>
-                ${
-                  isPendingAuto && ord.autoReleaseAt
-                    ? `<div class="status-badge courier" style="display:inline-block;margin-top:4px">⏱️ 3h Auto-Release: <span data-countdown-id="${escapeHtml(ord.id)}">${formatCountdown(ord.autoReleaseAt)}</span></div>`
-                    : ""
-                }
-                ${ord.complaintReason ? `<div class="error-text">Complain: ${escapeHtml(ord.complaintReason)}</div>` : ""}
-                ${ord.officialNote ? `<div class="muted">Note: ${escapeHtml(ord.officialNote)}</div>` : ""}
-              </div>
-              <span class="status-badge ${badgeClass}">${escapeHtml(ord.status)}</span>
-            </div>
-            <div style="display:flex;flex-wrap:wrap;gap:6px">
-              ${canCourierConfirm ? `<button type="button" class="mini-react-btn" data-courier-confirm="${escapeHtml(ord.id)}">🚚 Delivery အတည်ပြု (3h Timer)</button>` : ""}
-              ${canConfirm ? `<button type="button" class="mini-react-btn active" data-escrow-confirm="${escapeHtml(ord.id)}">✓ လက်ခံအတည်ပြု</button>` : ""}
-              ${canComplain ? `<button type="button" class="mini-react-btn" data-escrow-complain="${escapeHtml(ord.id)}">⚠️ Complain</button>` : ""}
-              ${
-                isPendingAuto
-                  ? `<button type="button" class="mini-react-btn" data-sim-3h="${escapeHtml(ord.id)}">⏩ Simulate 3h</button>`
-                  : ""
-              }
-              ${
-                canOfficialResolve
-                  ? `
-                    <button type="button" class="mini-react-btn active" data-official-refund="${escapeHtml(ord.id)}">🏢 Refund</button>
-                    <button type="button" class="mini-react-btn" data-official-release="${escapeHtml(ord.id)}">🏢 Release</button>
-                  `
-                  : ""
-              }
-            </div>
-          </div>
-        `;
-      }).join("")}
-    </div>
-  `;
 }
 
 function renderWarehouse() {
@@ -668,12 +613,112 @@ function renderWarehouse() {
     ${subBar}
     ${boxBannerHtml}
     ${groupedHtml}
-    ${renderDeliveryServicesCard()}
+  `;
+}
+
+function renderDeliveryPage() {
+  const me = session.name || "Demo Member";
+  const orders = state.escrowOrders || [];
+
+  return `
+    <div class="card">
+      <h3 style="margin:0">🚚 Delivery Services (BMK Partner Hub)</h3>
+      <div class="muted" style="margin-top:4px">
+        အပြင် Delivery (Exp Delivery, KEX, Flash, Royal) စနစ်နှင့် ချိတ်ဆက်ပြီး ပို့ဆောင်မှုကို BMK သို့ တိုက်ရိုက်အတည်ပြုပေးသော စာမျက်နှာဖြစ်သည်။ User များက Delivery status ကို ကိုယ်တိုင်ပြောင်းလဲခွင့် မရှိပါ။
+      </div>
+    </div>
+
+    ${
+      orders.length
+        ? orders
+            .map((ord) => {
+              const isSeller = ord.seller === me;
+              const isBuyer = ord.buyer === me;
+              const isPendingAuto = ord.status === "Delivered Pending Auto-Release";
+              const badgeClass =
+                ord.status === "Released" || ord.status === "Refunded"
+                  ? "done"
+                  : ord.status === "Dispute Review"
+                    ? "dispute"
+                    : ord.status === "Pending Courier Verification" || isPendingAuto
+                      ? "courier"
+                      : "";
+
+              return `
+                <article class="card">
+                  <div class="card-row">
+                    <div>
+                      <strong>${escapeHtml(ord.emoji || "📦")} ${escapeHtml(ord.title)}</strong>
+                      <div class="muted">Seller: ${escapeHtml(ord.seller)} → Buyer: ${escapeHtml(ord.buyer)}</div>
+                      <div class="price">${formatMMK(ord.price)}</div>
+                    </div>
+                    <span class="status-badge ${badgeClass}">${escapeHtml(ord.status)}</span>
+                  </div>
+
+                  <div class="warehouse-item-meta" style="margin-top:8px">
+                    <span class="type-pill">🚚 ${escapeHtml(ord.courier || "Not handed over")}</span>
+                    <span class="type-pill">🔖 ${escapeHtml(ord.trackingCode || "No Waybill")}</span>
+                    ${ord.handoverProofUrl ? `<a class="mini-react-btn" href="${escapeHtml(ord.handoverProofUrl)}" target="_blank" rel="noopener">🧾 ပြေစာကြည့်ရန်</a>` : ""}
+                  </div>
+
+                  ${
+                    isPendingAuto && ord.autoReleaseAt
+                      ? `<div class="status-badge courier" style="display:inline-block;margin-top:8px">⏱️ 3h Auto-Release: <span data-countdown-id="${escapeHtml(ord.id)}">${formatCountdown(ord.autoReleaseAt)}</span></div>`
+                      : ""
+                  }
+                  ${ord.complaintReason ? `<div class="error-text">Complain: ${escapeHtml(ord.complaintReason)}</div>` : ""}
+                  ${ord.officialNote ? `<div class="muted" style="margin-top:8px">${escapeHtml(ord.officialNote)}</div>` : ""}
+
+                  <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:10px">
+                    ${
+                      isSeller && ord.status === "Escrow Held"
+                        ? `<button type="button" class="btn btn-accent" data-seller-handover="${escapeHtml(ord.id)}">📤 ပစ္စည်းအပ်ပြီးကြောင်း တင်မည်</button>`
+                        : ""
+                    }
+                    ${
+                      isBuyer && (isPendingAuto || ord.status === "Escrow Held" || ord.status === "Dispute Review")
+                        ? `<button type="button" class="mini-react-btn active" data-escrow-confirm="${escapeHtml(ord.id)}">✓ လက်ခံရရှိကြောင်း အတည်ပြု</button>`
+                        : ""
+                    }
+                    ${
+                      isBuyer && (isPendingAuto || ord.status === "Pending Courier Verification")
+                        ? `<button type="button" class="mini-react-btn" data-escrow-complain="${escapeHtml(ord.id)}">⚠️ Complain တက်မည်</button>`
+                        : ""
+                    }
+                    ${
+                      ord.status === "Dispute Review"
+                        ? `
+                          <button type="button" class="mini-react-btn active" data-official-refund="${escapeHtml(ord.id)}">🏢 Refund</button>
+                          <button type="button" class="mini-react-btn" data-official-release="${escapeHtml(ord.id)}">🏢 Release</button>
+                        `
+                        : ""
+                    }
+                  </div>
+                </article>
+              `;
+            })
+            .join("")
+        : `<div class="card muted">လက်ရှိ ပို့ဆောင်ရန် Order မရှိသေးပါ။</div>`
+    }
+
+    <div class="card" style="border-style:dashed">
+      <strong>🔌 Delivery Partner API Webhook (Backend Only)</strong>
+      <div class="muted" style="margin-top:4px">
+        အပြင် Delivery (Exp Delivery) က BMK server ဆီ <code>POST /api/delivery/webhook</code> နဲ့ အတည်ပြုပေးရပါမယ် (User app ကနေ ခေါ်မရပါ)။
+      </div>
+      <pre style="background:var(--bg);padding:8px;border-radius:8px;font-size:11px;overflow-x:auto;margin:8px 0 0">{
+  "orderId": "esc_...",
+  "courier": "Exp Delivery",
+  "trackingCode": "EXP-2026-99481",
+  "event": "PICKUP_VERIFIED" | "DELIVERED",
+  "signature": "HMAC_SHA256_FROM_EXP_DELIVERY"
+}</pre>
+    </div>
   `;
 }
 
 function renderAuction() {
-  const a = state.auction;
+  const a = state.auction || { item: "Demo Lot", seller: "BMK", highestBid: 0, bids: [] };
   const me = session.name || "Demo Member";
 
   const lotsHtml = state.auctionLots.map((lot) => {
@@ -709,13 +754,13 @@ function renderAuction() {
       <strong>${escapeHtml(a.item)}</strong>
       <div class="muted">Seller: ${escapeHtml(a.seller)} · Highest: ${formatMMK(a.highestBid)}</div>
       <div style="margin-top:10px;display:flex;gap:8px">
-        <input id="bidInput" type="number" class="input" style="margin-bottom:0" placeholder="Your bid (MMK)" min="${a.highestBid + 1000}" step="1000" />
+        <input id="bidInput" type="number" class="input" style="margin-bottom:0" placeholder="Your bid (MMK)" min="${(a.highestBid || 0) + 1000}" step="1000" />
         <button type="button" id="bidBtn" class="btn btn-primary">Confirm Bid</button>
       </div>
     </div>
     <div class="card">
       <strong>Bid history</strong>
-      ${a.bids.slice().reverse().map((b) => `<div class="muted" style="margin-top:6px">${escapeHtml(b.user)} · ${formatMMK(b.amount)}</div>`).join("")}
+      ${(a.bids || []).slice().reverse().map((b) => `<div class="muted" style="margin-top:6px">${escapeHtml(b.user)} · ${formatMMK(b.amount)}</div>`).join("")}
     </div>
   `;
 }
@@ -723,7 +768,7 @@ function renderAuction() {
 function renderChat() {
   return `
     <div class="card">
-      ${state.chats.map((m) => `<div class="chat-bubble ${m.me ? "me" : ""}"><strong>${escapeHtml(m.sender)}:</strong> ${escapeHtml(m.text)}</div>`).join("")}
+      ${(state.chats || []).map((m) => `<div class="chat-bubble ${m.me ? "me" : ""}"><strong>${escapeHtml(m.sender)}:</strong> ${escapeHtml(m.text)}</div>`).join("")}
       <div style="display:flex;gap:8px;margin-top:10px">
         <input id="chatInput" class="input" style="margin-bottom:0" placeholder="Type a message..." />
         <button type="button" id="sendChatBtn" class="btn btn-accent">Send</button>
@@ -773,12 +818,12 @@ function renderAccount() {
 
     <div class="card">
       <strong>Active Posts (${myPosts.length})</strong>
-      ${myPosts.map((p) => `<div class="muted" style="margin-top:8px">${escapeHtml(p.mediaEmoji)} ${escapeHtml(p.captionMy)} · <span class="price">${formatMMK(p.price)}</span></div>`).join("") || `<div class="muted" style="margin-top:6px">တင်ထားတဲ့ Post မရှိသေးပါ။</div>`}
+      ${myPosts.map((p) => `<div class="muted" style="margin-top:8px">${escapeHtml(p.mediaEmoji || "📦")} ${escapeHtml(p.captionMy)} · <span class="price">${formatMMK(p.price)}</span></div>`).join("") || `<div class="muted" style="margin-top:6px">တင်ထားတဲ့ Post မရှိသေးပါ။</div>`}
     </div>
 
     <div class="card">
       <strong>Saved Posts (${savedPosts.length})</strong>
-      ${savedPosts.map((p) => `<div class="muted" style="margin-top:8px">${escapeHtml(p.mediaEmoji)} ${escapeHtml(state.lang === "my" ? p.captionMy : p.captionEn)}</div>`).join("") || `<div class="muted" style="margin-top:6px">Save နှိပ်ထားတဲ့ Post မရှိသေးပါ။</div>`}
+      ${savedPosts.map((p) => `<div class="muted" style="margin-top:8px">${escapeHtml(p.mediaEmoji || "📦")} ${escapeHtml(state.lang === "my" ? p.captionMy : p.captionEn)}</div>`).join("") || `<div class="muted" style="margin-top:6px">Save နှိပ်ထားတဲ့ Post မရှိသေးပါ။</div>`}
     </div>
   `;
 }
@@ -787,9 +832,11 @@ function render() {
   processAutoReleases(false);
   applyShellPrefs();
   const container = document.getElementById("screenContainer");
+  if (!container) return;
   const views = {
     home: renderHome,
     warehouse: renderWarehouse,
+    delivery: renderDeliveryPage,
     auction: renderAuction,
     chat: renderChat,
     account: renderAccount
@@ -990,7 +1037,9 @@ function openBuyConfirmModal(postId) {
       category: post.category || "General",
       courier: "",
       trackingCode: "",
+      handoverProofUrl: "",
       status: "Escrow Held",
+      handoverAt: null,
       deliveredAt: null,
       autoReleaseAt: null,
       complaintReason: "",
@@ -1021,42 +1070,57 @@ function openBuyConfirmModal(postId) {
     saveState();
     modal.classList.add("hidden");
     render();
-    alert("ငွေရှင်းပြီးပါပြီ။ App Escrow က ယာယီထိန်းသိမ်းထားပြီး Post ကို Home page မှ ဖျောက်လိုက်ပါပြီ။");
+    alert("ငွေရှင်းပြီးပါပြီ။ App Escrow က ယာယီထိန်းသိမ်းထားပြီး Delivery Services မှာ အပ်နှံမှုဆက်လုပ်နိုင်ပါပြီ။");
   };
 }
 
-function openCourierConfirmModal(orderId) {
+function openSellerHandoverModal(orderId) {
   const ord = state.escrowOrders.find((x) => x.id === orderId);
   if (!ord) return;
   const modal = document.getElementById("utilityModal");
   modal.querySelector(".modal-card").classList.remove("lightbox-card");
-  document.getElementById("modalTitle").textContent = "Delivery Services · ပို့ပြီးကြောင်း အတည်ပြု";
+  document.getElementById("modalTitle").textContent = "Delivery သို့ ပစ္စည်းအပ်နှံကြောင်း အတည်ပြုရန်";
   document.getElementById("modalBody").innerHTML = `
     <div class="checkout-summary">
       <div class="checkout-row"><span class="muted">ပစ္စည်း</span><strong>${escapeHtml(ord.title)}</strong></div>
-      <div class="checkout-row"><span class="muted">Auto-Release</span><span>၃ နာရီ (ဝယ်သူမနှိပ်ပါက)</span></div>
+      <div class="checkout-row"><span class="muted">သတိပြုရန်</span><span>လိမ်အပ်၍မရပါ — Waybill နှင့် ပြေစာလိုအပ်သည်</span></div>
     </div>
-    <select id="courierSelect" class="input">
+    <label class="muted">Delivery ကုမ္ပဏီ ရွေးပါ</label>
+    <select id="handoverCourier" class="input">
+      <option value="Exp Delivery">Exp Delivery</option>
       <option value="KEX Express">KEX Express</option>
       <option value="Flash Express">Flash Express</option>
-      <option value="Ninja Van">Ninja Van</option>
       <option value="Royal Express">Royal Express</option>
     </select>
-    <input id="trackingInput" class="input" placeholder="Tracking code (ဥပမာ BMK-88421)..." />
-    <button type="button" id="confirmCourierBtn" class="btn btn-accent" style="width:100%">Courier Delivered အတည်ပြုမည်</button>
+    <label class="muted">Tracking / Waybill နံပါတ် (Delivery ဆိုင်မှပေးသောကုဒ်)</label>
+    <input id="handoverTracking" class="input" placeholder="ဥပမာ: EXP-2026-99481" />
+    <label class="muted">ပြေစာဓာတ်ပုံ Link / Proof URL (အပ်နှံထားကြောင်း သက်သေ)</label>
+    <input id="handoverProof" class="input" placeholder="https://... (Receipt photo URL)" />
+    <div id="handoverErr" class="error-text hidden"></div>
+    <button type="button" id="submitHandoverBtn" class="btn btn-accent" style="width:100%">
+      အပ်နှံပြီးကြောင်း တင်မည် (Wait Delivery Verify)
+    </button>
   `;
   modal.classList.remove("hidden");
 
-  document.getElementById("confirmCourierBtn").onclick = () => {
-    const courier = document.getElementById("courierSelect").value;
-    const tracking = document.getElementById("trackingInput").value.trim() || `TRK-${Math.floor(10000 + Math.random() * 90000)}`;
-    const now = Date.now();
+  document.getElementById("submitHandoverBtn").onclick = () => {
+    const courier = document.getElementById("handoverCourier").value;
+    const tracking = document.getElementById("handoverTracking").value.trim();
+    const proof = document.getElementById("handoverProof").value.trim();
+    const errEl = document.getElementById("handoverErr");
+
+    if (!tracking || tracking.length < 6 || !proof) {
+      errEl.textContent = "Waybill နံပါတ် (အနည်းဆုံး ၆ လုံး) နှင့် ပြေစာဓာတ်ပုံ Proof နှစ်ခုလုံး ထည့်ပေးရပါမယ်။";
+      errEl.classList.remove("hidden");
+      return;
+    }
+
     ord.courier = courier;
     ord.trackingCode = tracking;
-    ord.status = "Delivered Pending Auto-Release";
-    ord.deliveredAt = new Date(now).toISOString();
-    ord.autoReleaseAt = new Date(now + AUTO_RELEASE_MS).toISOString();
-    ord.officialNote = `${courier} (${tracking}) က ပို့ဆောင်ပြီးကြောင်း အတည်ပြုပြီး ၃ နာရီ timer စတင်ပါပြီ။`;
+    ord.handoverProofUrl = proof;
+    ord.handoverAt = new Date().toISOString();
+    ord.status = "Pending Courier Verification";
+    ord.officialNote = `ရောင်းသူက ${courier} (${tracking}) သို့ အပ်နှံပြီးကြောင်း တင်ထားသည်။ Delivery စနစ်က အတည်ပြုပေးရန် စောင့်နေသည်။`;
     saveState();
     modal.classList.add("hidden");
     render();
@@ -1279,7 +1343,7 @@ function openComplaintModal(orderId) {
       return;
     }
     ord.status = "Dispute Review";
-    ord.autoReleaseAt = null; // Pause auto-release while Official Office investigates
+    ord.autoReleaseAt = null;
     ord.complaintReason = reason;
     ord.officialNote = "BMK Official Office က စစ်ဆေးနေပါသည်။ Auto-release ရပ်ဆိုင်းထားသည်။";
     saveState();
@@ -1346,7 +1410,6 @@ function toggleReplyReaction(reply, key) {
 }
 
 function bindScreenEvents() {
-  // Warehouse controls with strict action lock
   document.querySelectorAll("[data-wh-tab]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.warehouseFilter = btn.dataset.whTab;
@@ -1436,18 +1499,8 @@ function bindScreenEvents() {
     });
   }
 
-  // Delivery Services & Escrow Auto-Release controls
-  document.querySelectorAll("[data-courier-confirm]").forEach((btn) => {
-    btn.addEventListener("click", () => openCourierConfirmModal(btn.dataset.courierConfirm));
-  });
-
-  document.querySelectorAll("[data-sim-3h]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const ord = state.escrowOrders.find((x) => x.id === btn.dataset.sim3h);
-      if (!ord || ord.status !== "Delivered Pending Auto-Release") return;
-      ord.autoReleaseAt = new Date(Date.now() - 1000).toISOString();
-      processAutoReleases(true);
-    });
+  document.querySelectorAll("[data-seller-handover]").forEach((btn) => {
+    btn.addEventListener("click", () => openSellerHandoverModal(btn.dataset.sellerHandover));
   });
 
   document.querySelectorAll("[data-escrow-confirm]").forEach((btn) => {
@@ -1489,7 +1542,6 @@ function bindScreenEvents() {
     });
   });
 
-  // Auction lot bidding
   document.querySelectorAll("[data-bid-lot]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const lotId = btn.dataset.bidLot;
@@ -1514,7 +1566,6 @@ function bindScreenEvents() {
     });
   });
 
-  // Home & post controls
   const openCreateBtn = document.getElementById("openCreatePostBtn");
   if (openCreateBtn) openCreateBtn.addEventListener("click", openCreatePostModal);
 
@@ -1607,6 +1658,7 @@ function bindScreenEvents() {
       const key = btn.dataset.reactKey;
       const post = state.posts.find((p) => p.id === pid);
       if (!post) return;
+      post.reactions = post.reactions || { like: 0, love: 0, haha: 0, angry: 0 };
       const prevKey = state.userReactions[pid];
       if (prevKey && post.reactions[prevKey] > 0) post.reactions[prevKey] -= 1;
       if (prevKey === key) delete state.userReactions[pid];
@@ -1637,6 +1689,7 @@ function bindScreenEvents() {
       const input = document.getElementById("commentInput");
       const text = input && input.value.trim();
       if (!post || !text) return;
+      post.comments = post.comments || [];
       post.comments.push({
         id: `c_${Date.now()}`,
         author: session.name || "Me",
@@ -1655,7 +1708,7 @@ function bindScreenEvents() {
       const post = state.posts.find((p) => p.id === activePostThreadId);
       if (!post) return;
       const [cid, key] = btn.dataset.commentReact.split(":");
-      const comment = post.comments.find((x) => x.id === cid);
+      const comment = (post.comments || []).find((x) => x.id === cid);
       if (!comment) return;
       toggleCommentReaction(comment, key);
       render();
@@ -1667,7 +1720,7 @@ function bindScreenEvents() {
       const post = state.posts.find((p) => p.id === activePostThreadId);
       if (!post) return;
       const [cid, rid, key] = btn.dataset.replyReact.split(":");
-      const comment = post.comments.find((x) => x.id === cid);
+      const comment = (post.comments || []).find((x) => x.id === cid);
       const reply = comment && (comment.replies || []).find((x) => x.id === rid);
       if (!reply) return;
       toggleReplyReaction(reply, key);
@@ -1691,7 +1744,7 @@ function bindScreenEvents() {
       const input = document.getElementById(`replyInput-${cid}`);
       const text = input && input.value.trim();
       if (!text) return;
-      const comment = post.comments.find((x) => x.id === cid);
+      const comment = (post.comments || []).find((x) => x.id === cid);
       if (!comment) return;
       comment.replies = comment.replies || [];
       comment.replies.push({
@@ -1711,7 +1764,7 @@ function bindScreenEvents() {
     btn.addEventListener("click", async () => {
       const post = state.posts.find((p) => p.id === btn.dataset.sharePost);
       if (!post) return;
-      post.shares += 1;
+      post.shares = (post.shares || 0) + 1;
       saveState();
       try {
         await navigator.clipboard.writeText(`${window.location.origin}${window.location.pathname}#post-${post.id}`);
@@ -1740,8 +1793,8 @@ function bindScreenEvents() {
   if (bidBtn) {
     bidBtn.addEventListener("click", () => {
       const amount = Number(document.getElementById("bidInput").value);
-      if (!amount || amount <= state.auction.highestBid) {
-        alert(`လက်ရှိ အမြင့်ဆုံး (${formatMMK(state.auction.highestBid)}) ထက် ပိုများတဲ့ ဈေးထည့်ပါ။`);
+      if (!amount || amount <= (state.auction.highestBid || 0)) {
+        alert(`လက်ရှိ အမြင့်ဆုံး (${formatMMK(state.auction.highestBid || 0)}) ထက် ပိုများတဲ့ ဈေးထည့်ပါ။`);
         return;
       }
       if (state.availableMMK < amount) {
@@ -1752,6 +1805,7 @@ function bindScreenEvents() {
       state.availableMMK = state.availableMMK + prevReserve - amount;
       state.reservedMMK = amount;
       state.auction.highestBid = amount;
+      state.auction.bids = state.auction.bids || [];
       state.auction.bids.push({ user: session.name || "Me", amount });
       saveState();
       render();
@@ -1804,10 +1858,10 @@ function openUtilityModal(type) {
     };
   } else if (type === "notifications") {
     title.textContent = "Notifications";
-    state.notifications.forEach((n) => (n.unread = false));
+    (state.notifications || []).forEach((n) => (n.unread = false));
     saveState();
     applyShellPrefs();
-    body.innerHTML = state.notifications.map((n) => `<div class="chat-bubble">${escapeHtml(n.text)}</div>`).join("");
+    body.innerHTML = (state.notifications || []).map((n) => `<div class="chat-bubble">${escapeHtml(n.text)}</div>`).join("") || `<div class="muted">Notification မရှိပါ။</div>`;
   } else if (type === "settings") {
     title.textContent = "Settings";
     body.innerHTML = `
@@ -1832,7 +1886,6 @@ function openUtilityModal(type) {
   modal.classList.remove("hidden");
 }
 
-// Live 3-hour countdown & auto-release tick
 setInterval(() => {
   processAutoReleases(true);
   document.querySelectorAll("[data-countdown-id]").forEach((el) => {
@@ -1843,17 +1896,21 @@ setInterval(() => {
   });
 }, 1000);
 
-window.addEventListener("scroll", () => {
-  if (state.tab !== "home" || activePostThreadId || activeSellerAccount) return;
-  const currentY = window.scrollY;
-  const delta = currentY - lastScrollY;
-  const sticky = document.getElementById("searchSticky");
-  if (currentY <= 24) searchBarVisible = true;
-  else if (delta > 12) searchBarVisible = false;
-  else if (delta < -8) searchBarVisible = true;
-  if (sticky) sticky.classList.toggle("search-hidden", !searchBarVisible);
-  lastScrollY = currentY;
-}, { passive: true });
+window.addEventListener(
+  "scroll",
+  () => {
+    if (state.tab !== "home" || activePostThreadId || activeSellerAccount) return;
+    const currentY = window.scrollY;
+    const delta = currentY - lastScrollY;
+    const sticky = document.getElementById("searchSticky");
+    if (currentY <= 24) searchBarVisible = true;
+    else if (delta > 12) searchBarVisible = false;
+    else if (delta < -8) searchBarVisible = true;
+    if (sticky) sticky.classList.toggle("search-hidden", !searchBarVisible);
+    lastScrollY = currentY;
+  },
+  { passive: true }
+);
 
 document.addEventListener("click", () => {
   if (openReactionPostId) {
