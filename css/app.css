@@ -33,13 +33,13 @@ body {
 
 .app-shell {
   width: 100%;
-  max-width: 480px;
+  max-width: 520px;
   min-height: 100vh;
   background: var(--bg);
   display: flex;
   flex-direction: column;
   position: relative;
-  padding-bottom: 74px;
+  padding-bottom: 78px;
 }
 
 .topbar {
@@ -118,6 +118,7 @@ body {
   color: var(--text);
   font-family: inherit;
   font-size: 14px;
+  outline: none;
 }
 
 .chips {
@@ -153,6 +154,156 @@ body {
   padding: 14px;
 }
 
+.fb-post {
+  padding: 0;
+  overflow: hidden;
+}
+
+.fb-post-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 14px 8px;
+}
+
+.fb-author-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.avatar {
+  width: 40px;
+  height: 40px;
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--accent);
+  font-weight: 700;
+  display: grid;
+  place-items: center;
+  font-size: 14px;
+}
+
+.type-pill {
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--muted);
+  border: 1px solid var(--border);
+}
+
+.fb-caption {
+  padding: 0 14px 10px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.fb-price-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 14px 10px;
+}
+
+.fb-media-wrap {
+  background: #000;
+  width: 100%;
+  max-height: 360px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.fb-media {
+  width: 100%;
+  max-height: 360px;
+  object-fit: cover;
+  display: block;
+}
+
+.fb-stats {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 14px;
+  font-size: 12px;
+  color: var(--muted);
+  border-bottom: 1px solid var(--border);
+}
+
+.fb-actions {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  padding: 4px 6px;
+  position: relative;
+}
+
+.fb-action-btn {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 8px 4px;
+  border-radius: 8px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+
+.fb-action-btn:hover {
+  background: var(--bg);
+}
+
+.fb-action-btn.active {
+  color: var(--accent);
+}
+
+.fb-action-btn.buy-btn {
+  color: var(--primary);
+  font-weight: 700;
+}
+
+.reaction-picker-wrap {
+  position: relative;
+}
+
+.reaction-picker {
+  position: absolute;
+  bottom: 44px;
+  left: 4px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 4px 8px;
+  display: none;
+  gap: 6px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18);
+  z-index: 25;
+}
+
+.reaction-picker.open {
+  display: flex;
+}
+
+.reaction-opt {
+  border: 0;
+  background: transparent;
+  font-size: 22px;
+  cursor: pointer;
+  padding: 2px;
+  transition: transform 0.15s ease;
+}
+
+.reaction-opt:hover {
+  transform: scale(1.28);
+}
+
 .card-row {
   display: flex;
   justify-content: space-between;
@@ -179,7 +330,6 @@ body {
 .price {
   font-weight: 700;
   color: var(--primary);
-  margin-top: 4px;
 }
 
 .btn {
@@ -230,7 +380,7 @@ body {
   position: fixed;
   bottom: 0;
   width: 100%;
-  max-width: 480px;
+  max-width: 520px;
   background: var(--surface);
   border-top: 1px solid var(--border);
   display: grid;
@@ -269,7 +419,7 @@ body {
 
 .modal-card {
   width: 100%;
-  max-width: 420px;
+  max-width: 440px;
   background: var(--surface);
   border-radius: 14px;
   padding: 16px;
