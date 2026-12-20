@@ -474,7 +474,7 @@ body {
   margin-top: 6px;
 }
 
-/* Warehouse & Escrow UI */
+/* Warehouse & Delivery Escrow UI */
 .warehouse-stats {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -515,6 +515,11 @@ body {
   color: #c5221f;
 }
 
+.status-badge.courier {
+  background: #fff3cd;
+  color: #7a4f01;
+}
+
 body.dark .status-badge.done {
   background: #1d3b28;
   color: #7ee2a8;
@@ -523,6 +528,11 @@ body.dark .status-badge.done {
 body.dark .status-badge.dispute {
   background: #4a1c1a;
   color: #ff9b96;
+}
+
+body.dark .status-badge.courier {
+  background: #3d3110;
+  color: #ffd666;
 }
 
 .warehouse-action-grid {
@@ -676,7 +686,7 @@ body.dark .wh-act-btn.box {
 
 .stat-box strong {
   display: block;
-  font-size: 14px;
+  font-size: 13px;
   margin-top: 2px;
 }
 
