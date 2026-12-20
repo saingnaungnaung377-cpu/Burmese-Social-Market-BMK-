@@ -1,34 +1,50 @@
 const SESSION_KEY = "bmk_session_v1";
-const STATE_KEY = "bmk_state_v1";
+const STATE_KEY = "bmk_state_v2";
 
 const session = JSON.parse(localStorage.getItem(SESSION_KEY) || "null");
 if (!session) {
   window.location.replace("index.html");
 }
 
+const REACTIONS = {
+  like: { icon: "👍", labelMy: "Like", labelEn: "Like" },
+  love: { icon: "❤️", labelMy: "Love", labelEn: "Love" },
+  haha: { icon: "😂", labelMy: "Haha", labelEn: "Haha" },
+  angry: { icon: "😡", labelMy: "Angry", labelEn: "Angry" }
+};
+
+function cloneData(obj) {
+  return JSON.parse(JSON.stringify(obj));
+}
+
 const defaultState = {
   lang: "my",
   dark: false,
   tab: "home",
-  category: "All",
+  filterType: "all", // all | photo | video
   search: "",
   availableMMK: 500000,
   reservedMMK: 0,
+  posts: cloneData(BMK_DATA.posts),
+  userReactions: {}, // { [postId]: "like" | "love" | "haha" | "angry" }
+  savedIds: [],
   warehouse: [],
-  auction: structuredClone(BMK_DATA.auction),
-  chats: structuredClone(BMK_DATA.chats),
-  notifications: structuredClone(BMK_DATA.notifications)
+  auction: cloneData(BMK_DATA.auction),
+  chats: cloneData(BMK_DATA.chats),
+  notifications: cloneData(BMK_DATA.notifications)
 };
 
 function loadState() {
   try {
-    return { ...defaultState, ...JSON.parse(localStorage.getItem(STATE_KEY) || "{}") };
+    const saved = JSON.parse(localStorage.getItem(STATE_KEY) || "{}");
+    return { ...cloneData(defaultState), ...saved };
   } catch {
-    return structuredClone(defaultState);
+    return cloneData(defaultState);
   }
 }
 
 let state = loadState();
+let openReactionPostId = null;
 
 function saveState() {
   localStorage.setItem(STATE_KEY, JSON.stringify(state));
@@ -50,7 +66,7 @@ function applyShellPrefs() {
   });
 
   const titles = {
-    home: state.lang === "my" ? "မြန်မာ ဈေးကွက်" : "BMK Market",
+    home: state.lang === "my" ? "BMK · ပင်မစာမျက်နှာ" : "BMK · Feed",
     warehouse: state.lang === "my" ? "သိုလှောင်ရုံ" : "Warehouse",
     auction: state.lang === "my" ? "လေလံဈေးကွက်" : "Auction",
     chat: state.lang === "my" ? "စကားပြောရန်" : "Chat",
@@ -59,38 +75,97 @@ function applyShellPrefs() {
   document.getElementById("headerTitle").textContent = titles[state.tab] || "BMK";
 }
 
+function getTotalReactions(post) {
+  const r = post.reactions || { like: 0, love: 0, haha: 0, angry: 0 };
+  return (r.like || 0) + (r.love || 0) + (r.haha || 0) + (r.angry || 0);
+}
+
 function renderHome() {
-  const cats = ["All", "Fashion", "Electronics", "Food", "Yangon"];
-  const filtered = BMK_DATA.products.filter((p) => {
-    const matchCat =
-      state.category === "All" ||
-      p.category === state.category ||
-      p.city === state.category;
-    const q = state.search.trim().toLowerCase();
+  const q = state.search.trim().toLowerCase();
+  const filtered = state.posts.filter((p) => {
+    const matchType = state.filterType === "all" || p.type === state.filterType;
     const matchSearch =
       !q ||
-      p.titleMy.toLowerCase().includes(q) ||
-      p.titleEn.toLowerCase().includes(q) ||
-      p.seller.toLowerCase().includes(q);
-    return matchCat && matchSearch;
+      p.captionMy.toLowerCase().includes(q) ||
+      p.captionEn.toLowerCase().includes(q) ||
+      p.seller.toLowerCase().includes(q) ||
+      p.city.toLowerCase().includes(q) ||
+      p.category.toLowerCase().includes(q);
+    return matchType && matchSearch;
   });
 
+  const filters = [
+    { key: "all", label: state.lang === "my" ? "အားလုံး" : "All" },
+    { key: "photo", label: state.lang === "my" ? "ပုံ (Photo)" : "Photo" },
+    { key: "video", label: state.lang === "my" ? "ဗီဒီယို (Video)" : "Video" }
+  ];
+
   return `
-    <input id="searchInput" class="search-box" placeholder="${state.lang === "my" ? "ပစ္စည်း၊ နေရာ ရှာရန်..." : "Search items or city..."}" value="${state.search}" />
+    <input
+      id="searchInput"
+      class="search-box"
+      placeholder="${state.lang === "my" ? "စိတ်ကြိုက်ရှာရန် (ပစ္စည်း၊ ရောင်းသူ၊ မြို့၊ အမျိုးအစား)..." : "Search anything (item, seller, city, category)..."}"
+      value="${state.search.replace(/"/g, "&quot;")}"
+    />
     <div class="chips">
-      ${cats.map((c) => `<button type="button" class="chip ${state.category === c ? "active" : ""}" data-cat="${c}">${c}</button>`).join("")}
+      ${filters.map((f) => `<button type="button" class="chip ${state.filterType === f.key ? "active" : ""}" data-ftype="${f.key}">${f.label}</button>`).join("")}
     </div>
-    ${filtered.map((p) => `
-      <article class="card card-row">
-        <div class="thumb">${p.emoji}</div>
-        <div style="flex:1">
-          <strong>${state.lang === "my" ? p.titleMy : p.titleEn}</strong>
-          <div class="muted">${p.seller} · ${p.city}</div>
-          <div class="price">${formatMMK(p.price)}</div>
-        </div>
-        <button type="button" class="btn btn-primary" data-buy="${p.id}">${state.lang === "my" ? "ဝယ်" : "Buy"}</button>
-      </article>
-    `).join("") || `<div class="card muted">No matching items.</div>`}
+    ${filtered.map((p) => {
+      const myReaction = state.userReactions[p.id];
+      const activeMeta = myReaction ? REACTIONS[myReaction] : REACTIONS.like;
+      const isSaved = state.savedIds.includes(p.id);
+      const totalReact = getTotalReactions(p);
+      const mediaHtml =
+        p.type === "video"
+          ? `<video class="fb-media" src="${p.mediaUrl}" poster="${p.posterUrl || ""}" controls playsinline preload="metadata"></video>`
+          : `<img class="fb-media" src="${p.mediaUrl}" alt="${p.category}" loading="lazy" />`;
+
+      return `
+        <article class="card fb-post" data-post-id="${p.id}">
+          <div class="fb-post-head">
+            <div class="fb-author-wrap">
+              <div class="avatar">${p.seller.slice(0, 2).toUpperCase()}</div>
+              <div>
+                <strong>${p.seller}</strong>
+                <div class="muted">${p.time} · ${p.city} · ${p.privacy}</div>
+              </div>
+            </div>
+            <span class="type-pill">${p.type === "video" ? "🎥 Video" : "🖼️ Photo"}</span>
+          </div>
+
+          <div class="fb-caption">${state.lang === "my" ? p.captionMy : p.captionEn}</div>
+
+          <div class="fb-price-bar">
+            <span class="muted">${p.category}</span>
+            <span class="price">${formatMMK(p.price)}</span>
+          </div>
+
+          <div class="fb-media-wrap">${mediaHtml}</div>
+
+          <div class="fb-stats">
+            <span>👍 ${p.reactions.like} · ❤️ ${p.reactions.love} · 😂 ${p.reactions.haha} · 😡 ${p.reactions.angry} (${totalReact})</span>
+            <span>${p.comments.length} comments · ${p.shares} shares</span>
+          </div>
+
+          <div class="fb-actions">
+            <div class="reaction-picker-wrap">
+              <div class="reaction-picker ${openReactionPostId === p.id ? "open" : ""}">
+                ${Object.entries(REACTIONS).map(([key, meta]) => `
+                  <button type="button" class="reaction-opt" data-react-post="${p.id}" data-react-key="${key}" title="${meta.labelEn}">${meta.icon}</button>
+                `).join("")}
+              </div>
+              <button type="button" class="fb-action-btn ${myReaction ? "active" : ""}" data-toggle-picker="${p.id}" style="width:100%">
+                ${activeMeta.icon} ${myReaction ? (state.lang === "my" ? activeMeta.labelMy : activeMeta.labelEn) : "Like"}
+              </button>
+            </div>
+            <button type="button" class="fb-action-btn" data-comment-post="${p.id}">💬 Comment</button>
+            <button type="button" class="fb-action-btn" data-share-post="${p.id}">↗️ Share</button>
+            <button type="button" class="fb-action-btn ${isSaved ? "active" : ""}" data-save-post="${p.id}">🔖 ${isSaved ? "Saved" : "Save"}</button>
+            <button type="button" class="fb-action-btn buy-btn" data-buy-post="${p.id}">🛒 ဝယ်</button>
+          </div>
+        </article>
+      `;
+    }).join("") || `<div class="card muted">ရှာဖွေမှုနဲ့ ကိုက်ညီတဲ့ Post မတွေ့ပါ။</div>`}
   `;
 }
 
@@ -99,7 +174,7 @@ function renderWarehouse() {
     return `
       <div class="card">
         <h3>${state.lang === "my" ? "သိုလှောင်ရုံ" : "Warehouse"}</h3>
-        <p class="muted">${state.lang === "my" ? "ပင်မစာမျက်နှာ (Home) မှာ ဝယ်ပြီးရင် ဒီမှာ ပေါ်လာမယ်။" : "Nothing yet — buy something on Home and it appears here."}</p>
+        <p class="muted">${state.lang === "my" ? "ပင်မစာမျက်နှာမှာ ဝယ်ပြီးရင် ဒီမှာ ပေါ်လာမယ်။" : "Nothing yet — buy something on Home and it appears here."}</p>
       </div>
     `;
   }
@@ -155,6 +230,7 @@ function renderChat() {
 }
 
 function renderAccount() {
+  const savedPosts = state.posts.filter((p) => state.savedIds.includes(p.id));
   return `
     <div class="card">
       <strong>${session.name || "Member"}</strong>
@@ -164,6 +240,10 @@ function renderAccount() {
         <button type="button" class="btn btn-outline" data-open-modal="settings">Settings</button>
         <button type="button" id="logoutBtn" class="btn btn-primary">Log out</button>
       </div>
+    </div>
+    <div class="card">
+      <strong>Saved Posts (${savedPosts.length})</strong>
+      ${savedPosts.map((p) => `<div class="muted" style="margin-top:8px">${p.mediaEmoji} ${state.lang === "my" ? p.captionMy : p.captionEn}</div>`).join("") || `<div class="muted" style="margin-top:6px">Save နှိပ်ထားတဲ့ Post မရှိသေးပါ။</div>`}
     </div>
   `;
 }
@@ -182,6 +262,33 @@ function render() {
   bindScreenEvents();
 }
 
+function openCommentModal(postId) {
+  const post = state.posts.find((p) => p.id === postId);
+  if (!post) return;
+  const modal = document.getElementById("utilityModal");
+  document.getElementById("modalTitle").textContent = `Comments · ${post.seller}`;
+  document.getElementById("modalBody").innerHTML = `
+    <div id="commentList">
+      ${post.comments.map((c) => `<div class="chat-bubble"><strong>${c.author}:</strong> ${c.text}</div>`).join("") || `<p class="muted">Comment မရှိသေးပါ။</p>`}
+    </div>
+    <div style="display:flex;gap:8px;margin-top:10px">
+      <input id="commentInput" class="input" placeholder="Comment ရေးရန်..." />
+      <button type="button" id="addCommentBtn" class="btn btn-accent">Post</button>
+    </div>
+  `;
+  modal.classList.remove("hidden");
+
+  document.getElementById("addCommentBtn").onclick = () => {
+    const input = document.getElementById("commentInput");
+    const text = input.value.trim();
+    if (!text) return;
+    post.comments.push({ author: session.name || "Me", text });
+    saveState();
+    openCommentModal(postId);
+    render();
+  };
+}
+
 function bindScreenEvents() {
   const search = document.getElementById("searchInput");
   if (search) {
@@ -189,30 +296,103 @@ function bindScreenEvents() {
       state.search = e.target.value;
       saveState();
       render();
+      const restored = document.getElementById("searchInput");
+      if (restored) {
+        restored.focus();
+        restored.setSelectionRange(restored.value.length, restored.value.length);
+      }
     });
   }
 
-  document.querySelectorAll("[data-cat]").forEach((btn) => {
+  document.querySelectorAll("[data-ftype]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      state.category = btn.dataset.cat;
+      state.filterType = btn.dataset.ftype;
       saveState();
       render();
     });
   });
 
-  document.querySelectorAll("[data-buy]").forEach((btn) => {
+  document.querySelectorAll("[data-toggle-picker]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const pid = btn.dataset.togglePicker;
+      openReactionPostId = openReactionPostId === pid ? null : pid;
+      render();
+    });
+  });
+
+  document.querySelectorAll("[data-react-post]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const pid = btn.dataset.reactPost;
+      const key = btn.dataset.reactKey;
+      const post = state.posts.find((p) => p.id === pid);
+      if (!post) return;
+
+      const prevKey = state.userReactions[pid];
+      if (prevKey && post.reactions[prevKey] > 0) {
+        post.reactions[prevKey] -= 1;
+      }
+
+      if (prevKey === key) {
+        delete state.userReactions[pid];
+      } else {
+        post.reactions[key] = (post.reactions[key] || 0) + 1;
+        state.userReactions[pid] = key;
+      }
+
+      openReactionPostId = null;
+      saveState();
+      render();
+    });
+  });
+
+  document.querySelectorAll("[data-comment-post]").forEach((btn) => {
+    btn.addEventListener("click", () => openCommentModal(btn.dataset.commentPost));
+  });
+
+  document.querySelectorAll("[data-share-post]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const post = state.posts.find((p) => p.id === btn.dataset.sharePost);
+      if (!post) return;
+      post.shares += 1;
+      saveState();
+      const shareUrl = `${window.location.origin}${window.location.pathname}#post-${post.id}`;
+      try {
+        await navigator.clipboard.writeText(shareUrl);
+      } catch {}
+      render();
+      alert("Share link copy လုပ်ပြီးပါပြီ!");
+    });
+  });
+
+  document.querySelectorAll("[data-save-post]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const p = BMK_DATA.products.find((x) => x.id === btn.dataset.buy);
-      if (!p) return;
-      if (state.availableMMK < p.price) {
+      const pid = btn.dataset.savePost;
+      const idx = state.savedIds.indexOf(pid);
+      if (idx >= 0) {
+        state.savedIds.splice(idx, 1);
+      } else {
+        state.savedIds.unshift(pid);
+      }
+      saveState();
+      render();
+    });
+  });
+
+  document.querySelectorAll("[data-buy-post]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const post = state.posts.find((p) => p.id === btn.dataset.buyPost);
+      if (!post) return;
+      if (state.availableMMK < post.price) {
         alert("Demo balance မလုံလောက်ပါ။ Wallet မှာ Top up လုပ်ပါ။");
         return;
       }
-      state.availableMMK -= p.price;
+      state.availableMMK -= post.price;
       state.warehouse.unshift({
-        title: state.lang === "my" ? p.titleMy : p.titleEn,
-        price: p.price,
-        emoji: p.emoji
+        title: state.lang === "my" ? post.captionMy : post.captionEn,
+        price: post.price,
+        emoji: post.mediaEmoji || "📦"
       });
       saveState();
       alert("ဝယ်ယူပြီးပါပြီ! Warehouse ထဲ ရောက်သွားပါပြီ။");
@@ -315,9 +495,17 @@ function openUtilityModal(type) {
   modal.classList.remove("hidden");
 }
 
+document.addEventListener("click", () => {
+  if (openReactionPostId) {
+    openReactionPostId = null;
+    render();
+  }
+});
+
 document.querySelectorAll(".nav-item").forEach((btn) => {
   btn.addEventListener("click", () => {
     state.tab = btn.dataset.tab;
+    openReactionPostId = null;
     saveState();
     render();
   });
