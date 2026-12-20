@@ -1,4 +1,27 @@
 const BMK_DATA = {
+  sellers: {
+    "Aye Chan Moe": {
+      avatarUrl: "https://images.unsplash.com/photo-1544005313-94ddf0286df2?auto=format&fit=crop&w=240&q=80",
+      bio: "ရှမ်းပြည်နယ်နဲ့ ရန်ကုန်ကြား လတ်ဆတ်တဲ့ စားသောက်ကုန်နဲ့ ကော်ဖီရောင်းချသူ။",
+      city: "Yangon",
+      rating: "4.9 ★",
+      joined: "2024"
+    },
+    "Ko Zaw Htet": {
+      avatarUrl: "https://images.unsplash.com/photo-1500648767791-00dcc994a43e?auto=format&fit=crop&w=240&q=80",
+      bio: "ဖိနပ်နဲ့ အားကစားပစ္စည်း review & sale account။",
+      city: "Yangon",
+      rating: "4.8 ★",
+      joined: "2024"
+    },
+    "Mandalay Craft": {
+      avatarUrl: "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=240&q=80",
+      bio: "မန္တလေး ကျွန်းသားပရိဘောဂ လက်မှုလုပ်ငန်း။",
+      city: "Mandalay",
+      rating: "4.9 ★",
+      joined: "2023"
+    }
+  },
   posts: [
     {
       id: "p1",
@@ -45,6 +68,7 @@ const BMK_DATA = {
       captionMy: "ရန်ကုန် ဖိနပ် အသစ် — ပြေးရလွယ်ပြီး ခြေထောက်ပေါ့ပါးတဲ့ video review ကြည့်ပါ။",
       captionEn: "New Yangon running shoes — quick video demo of flexibility and comfort.",
       price: 45000,
+      durationSec: 45,
       mediaUrl: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4",
       posterUrl: "https://images.unsplash.com/photo-1542291026-7eec264c27ff?auto=format&fit=crop&w=900&q=80",
       mediaEmoji: "👟",
