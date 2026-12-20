@@ -1,71 +1,56 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="my">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>BMK — Burmese Social Market</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Myanmar:wght@400;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="css/app.css" />
-</head>
-<body>
-  <div class="app-shell">
-    <!-- Top Header -->
-    <header class="topbar">
-      <div class="brand-left">
-        <span class="mini-badge">BMK</span>
-        <strong id="headerTitle">မြန်မာ ဈေးကွက်</strong>
-      </div>
-      <div class="top-actions">
-        <button type="button" class="icon-btn" data-open-modal="wallet" title="Wallet">🏦</button>
-        <button type="button" class="icon-btn" data-open-modal="notifications" title="Notifications">
-          🔔<span class="dot" id="notifDot">2</span>
-        </button>
-        <button type="button" class="icon-btn" data-open-modal="settings" title="Settings">⚙️</button>
-      </div>
-    </header>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>BMK · Burmese Social Market</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Noto+Sans+Myanmar:wght@400;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="css/app.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="brand-left">
+          <span class="mini-badge">BMK</span>
+          <strong id="headerTitle">BMK · ပင်မစာမျက်နှာ</strong>
+        </div>
+        <div class="top-actions">
+          <button type="button" class="icon-btn" data-open-modal="wallet" title="Wallet">💳</button>
+          <button type="button" class="icon-btn" data-open-modal="notifications" title="Notifications">
+            🔔<span id="notifDot" class="dot hidden">0</span>
+          </button>
+          <button type="button" class="icon-btn" data-open-modal="settings" title="Settings">⚙️</button>
+        </div>
+      </header>
 
-    <!-- Main Screen Content -->
-    <main id="screenContainer" class="content"></main>
+      <main id="screenContainer" class="content"></main>
 
-    <!-- Overlay Drawer / Modal for Bank, Notifications, Settings -->
+      <nav class="bottom-nav" style="grid-template-columns: repeat(6, 1fr);" aria-label="Main navigation">
+        <button type="button" class="nav-item active" data-tab="home">🏠<span>Home</span></button>
+        <button type="button" class="nav-item" data-tab="warehouse">📦<span>Warehouse</span></button>
+        <button type="button" class="nav-item" data-tab="delivery">🚚<span>Delivery</span></button>
+        <button type="button" class="nav-item" data-tab="auction">🔨<span>Auction</span></button>
+        <button type="button" class="nav-item" data-tab="chat">💬<span>Chat</span></button>
+        <button type="button" class="nav-item" data-tab="account">👤<span>Account</span></button>
+      </nav>
+    </div>
+
     <div id="utilityModal" class="modal hidden" role="dialog" aria-modal="true">
       <div class="modal-card">
         <div class="modal-head">
-          <h3 id="modalTitle"></h3>
-          <button type="button" id="closeModalBtn" class="close-btn">✕</button>
+          <strong id="modalTitle">Modal</strong>
+          <button type="button" id="closeModalBtn" class="close-btn" aria-label="Close">✕</button>
         </div>
         <div id="modalBody"></div>
       </div>
     </div>
 
-    <!-- Bottom Nav (5 Tabs Only) -->
-    <nav class="bottom-nav" aria-label="Main navigation">
-      <button type="button" class="nav-item active" data-tab="home">
-        <span class="nav-icon">🏠</span>
-        <span class="nav-label" data-i18n="nav_home">Home</span>
-      </button>
-      <button type="button" class="nav-item" data-tab="warehouse">
-        <span class="nav-icon">📦</span>
-        <span class="nav-label" data-i18n="nav_warehouse">Warehouse</span>
-      </button>
-      <button type="button" class="nav-item" data-tab="auction">
-        <span class="nav-icon">🔨</span>
-        <span class="nav-label" data-i18n="nav_auction">Auction</span>
-      </button>
-      <button type="button" class="nav-item" data-tab="chat">
-        <span class="nav-icon">💬</span>
-        <span class="nav-label" data-i18n="nav_chat">Chat</span>
-      </button>
-      <button type="button" class="nav-item" data-tab="account">
-        <span class="nav-icon">👤</span>
-        <span class="nav-label" data-i18n="nav_account">Account</span>
-      </button>
-    </nav>
-  </div>
-
-  <script src="js/data.js"></script>
-  <script src="js/app.js"></script>
-</body>
+    <script src="js/data.js"></script>
+    <script src="js/app.js"></script>
+  </body>
 </html>
