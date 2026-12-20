@@ -474,7 +474,7 @@ body {
   margin-top: 6px;
 }
 
-/* Warehouse UI */
+/* Warehouse & Escrow UI */
 .warehouse-stats {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -510,9 +510,19 @@ body {
   color: #137333;
 }
 
+.status-badge.dispute {
+  background: #fce8e6;
+  color: #c5221f;
+}
+
 body.dark .status-badge.done {
   background: #1d3b28;
   color: #7ee2a8;
+}
+
+body.dark .status-badge.dispute {
+  background: #4a1c1a;
+  color: #ff9b96;
 }
 
 .warehouse-action-grid {
@@ -559,6 +569,18 @@ body.dark .wh-act-btn.box {
   border-color: #7a5c14;
 }
 
+.wh-act-btn:disabled,
+.wh-act-btn.locked {
+  opacity: 0.42;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
+.wh-act-btn.selected-lock {
+  opacity: 1;
+  outline: 2px solid var(--accent);
+}
+
 .box-draft-banner {
   border: 1.5px dashed var(--accent);
   background: var(--soft);
@@ -573,6 +595,17 @@ body.dark .wh-act-btn.box {
   background: var(--bg);
   margin-bottom: 6px;
   font-size: 13px;
+}
+
+.sold-archive-row {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bg);
+  margin-top: 8px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12px;
 }
 
 .card-row {
@@ -631,8 +664,8 @@ body.dark .wh-act-btn.box {
 
 .wallet-banner {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
 }
 
 .stat-box {
@@ -643,7 +676,7 @@ body.dark .wh-act-btn.box {
 
 .stat-box strong {
   display: block;
-  font-size: 16px;
+  font-size: 14px;
   margin-top: 2px;
 }
 
