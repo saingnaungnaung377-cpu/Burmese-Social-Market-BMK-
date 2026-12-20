@@ -102,7 +102,6 @@ body {
   padding: 0 4px;
 }
 
-/* Scroll-aware Search Header */
 .search-sticky {
   position: sticky;
   top: 57px;
@@ -165,6 +164,26 @@ body {
   font-weight: 700;
 }
 
+.create-post-trigger {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.create-post-btn {
+  flex: 1;
+  text-align: left;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 10px 14px;
+  font-family: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
 .card {
   background: var(--surface);
   border: 1px solid var(--border);
@@ -201,16 +220,19 @@ body {
   text-decoration: underline;
 }
 
-.avatar {
-  width: 40px;
-  height: 40px;
+.avatar-img {
+  width: 42px;
+  height: 42px;
   border-radius: 999px;
+  object-fit: cover;
+  border: 1px solid var(--border);
+  flex-shrink: 0;
   background: var(--soft);
-  color: var(--accent);
-  font-weight: 700;
-  display: grid;
-  place-items: center;
-  font-size: 14px;
+}
+
+.avatar-img.lg {
+  width: 68px;
+  height: 68px;
 }
 
 .type-pill {
@@ -254,6 +276,17 @@ body {
 
 .fb-media.clickable-photo {
   cursor: zoom-in;
+}
+
+.video-link-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
 }
 
 .fb-stats {
@@ -337,7 +370,6 @@ body {
   transform: scale(1.28);
 }
 
-/* Inline FB Thread (Post + Comments together) */
 .thread-topbar {
   display: flex;
   align-items: center;
@@ -410,7 +442,6 @@ body {
   font-size: 12px;
 }
 
-/* Buy Confirm Box */
 .checkout-summary {
   background: var(--bg);
   border-radius: 10px;
@@ -607,6 +638,7 @@ body {
   background: var(--bg);
   color: var(--text);
   font-family: inherit;
+  margin-bottom: 8px;
 }
 
 .chat-bubble {
