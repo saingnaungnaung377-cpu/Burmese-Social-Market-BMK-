@@ -304,6 +304,98 @@ body {
   transform: scale(1.28);
 }
 
+/* FB-style Comments & Replies */
+.comment-item {
+  background: var(--bg);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+}
+
+.comment-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  margin-bottom: 4px;
+}
+
+.comment-body {
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.comment-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+  align-items: center;
+}
+
+.mini-react-btn {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.mini-react-btn.active {
+  border-color: var(--accent);
+  background: var(--soft);
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.reply-list {
+  margin-top: 8px;
+  padding-left: 12px;
+  border-left: 2px solid var(--border);
+}
+
+.reply-item {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 7px 10px;
+  margin-top: 6px;
+  font-size: 12px;
+}
+
+/* Buy Confirm Box */
+.checkout-summary {
+  background: var(--bg);
+  border-radius: 10px;
+  padding: 12px;
+  margin-bottom: 12px;
+}
+
+.checkout-row {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 6px;
+  font-size: 13px;
+}
+
+.checkout-total {
+  display: flex;
+  justify-content: space-between;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--primary);
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+  margin-top: 6px;
+}
+
+.error-text {
+  color: var(--primary);
+  font-size: 12px;
+  margin-top: 6px;
+}
+
 .card-row {
   display: flex;
   justify-content: space-between;
@@ -410,7 +502,7 @@ body {
 .modal {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.45);
+  background: rgba(0, 0, 0, 0.5);
   display: grid;
   place-items: center;
   padding: 16px;
@@ -419,11 +511,11 @@ body {
 
 .modal-card {
   width: 100%;
-  max-width: 440px;
+  max-width: 460px;
   background: var(--surface);
   border-radius: 14px;
   padding: 16px;
-  max-height: 82vh;
+  max-height: 85vh;
   overflow-y: auto;
 }
 
