@@ -1,5 +1,5 @@
 const SESSION_KEY = "bmk_session_v1";
-const STATE_KEY = "bmk_state_v3";
+const STATE_KEY = "bmk_state_v4";
 
 const session = JSON.parse(localStorage.getItem(SESSION_KEY) || "null");
 if (!session) {
@@ -11,6 +11,27 @@ const REACTIONS = {
   love: { icon: "❤️", labelMy: "Love", labelEn: "Love" },
   haha: { icon: "😂", labelMy: "Haha", labelEn: "Haha" },
   angry: { icon: "😡", labelMy: "Angry", labelEn: "Angry" }
+};
+
+const SELLER_PROFILES = {
+  "Aye Chan Moe": {
+    bio: "ရှမ်းပြည်နယ်နဲ့ ရန်ကုန်ကြား လတ်ဆတ်တဲ့ စားသောက်ကုန်နဲ့ ကော်ဖီရောင်းချသူ။",
+    city: "Yangon",
+    rating: "4.9 ★",
+    joined: "2024"
+  },
+  "Ko Zaw Htet": {
+    bio: "ဖိနပ်နဲ့ အားကစားပစ္စည်း review & sale account။",
+    city: "Yangon",
+    rating: "4.8 ★",
+    joined: "2024"
+  },
+  "Mandalay Craft": {
+    bio: "မန္တလေး ကျွန်းသားပရိဘောဂ လက်မှုလုပ်ငန်း။",
+    city: "Mandalay",
+    rating: "4.9 ★",
+    joined: "2023"
+  }
 };
 
 function cloneData(obj) {
@@ -25,11 +46,12 @@ const defaultState = {
   search: "",
   availableMMK: 500000,
   reservedMMK: 0,
-  bankPin: "123456", // Demo bank account password (changeable in Wallet/Settings)
+  bankPin: "123456",
   posts: cloneData(BMK_DATA.posts),
-  userReactions: {}, // { [postId]: "like" | "love" | "haha" | "angry" }
-  commentReactions: {}, // { [commentId]: "like" | "love" | "haha" | "angry" }
-  replyReactions: {}, // { [replyId]: "like" | "love" | "haha" | "angry" }
+  userReactions: {},
+  commentReactions: {},
+  replyReactions: {},
+  followedSellers: [],
   savedIds: [],
   warehouse: [],
   auction: cloneData(BMK_DATA.auction),
@@ -48,7 +70,10 @@ function loadState() {
 
 let state = loadState();
 let openReactionPostId = null;
+let activePostThreadId = null; // FB-style inline post + comment thread
 let activeReplyCommentId = null;
+let lastScrollY = window.scrollY;
+let searchBarVisible = true;
 
 function saveState() {
   localStorage.setItem(STATE_KEY, JSON.stringify(state));
@@ -99,7 +124,146 @@ function getTotalReactions(post) {
   return (r.like || 0) + (r.love || 0) + (r.haha || 0) + (r.angry || 0);
 }
 
+function renderPostCard(p, withInlineComments = false) {
+  const myReaction = state.userReactions[p.id];
+  const activeMeta = myReaction ? REACTIONS[myReaction] : REACTIONS.like;
+  const isSaved = state.savedIds.includes(p.id);
+  const totalReact = getTotalReactions(p);
+  const totalComments = countCommentsAndReplies(p);
+
+  const mediaHtml =
+    p.type === "video"
+      ? `<video class="fb-media" src="${p.mediaUrl}" poster="${p.posterUrl || ""}" controls playsinline preload="metadata"></video>`
+      : `<img class="fb-media clickable-photo" src="${p.mediaUrl}" data-photo-url="${escapeHtml(p.mediaUrl)}" data-photo-name="bmk-${p.id}.jpg" alt="${escapeHtml(p.category)}" loading="lazy" />`;
+
+  const commentSectionHtml = withInlineComments
+    ? `
+      <div class="comment-section" id="inlineCommentSection">
+        <div style="display:flex;gap:8px;margin-bottom:12px">
+          <input id="commentInput" class="input" placeholder="Comment ရေးရန်..." />
+          <button type="button" id="addCommentBtn" class="btn btn-accent">Post</button>
+        </div>
+        <div id="commentList">
+          ${(p.comments || []).map((c) => {
+            const cr = c.reactions || { like: 0, love: 0, haha: 0, angry: 0 };
+            const myCr = state.commentReactions[c.id];
+            const repliesHtml = (c.replies || []).map((r) => {
+              const rr = r.reactions || { like: 0, love: 0, haha: 0, angry: 0 };
+              const myRr = state.replyReactions[r.id];
+              return `
+                <div class="reply-item">
+                  <div class="comment-head">
+                    <strong>${escapeHtml(r.author)}</strong>
+                    <span class="muted">${escapeHtml(r.time || "now")}</span>
+                  </div>
+                  <div class="comment-body">${escapeHtml(r.text)}</div>
+                  <div class="comment-actions">
+                    ${Object.entries(REACTIONS).map(([k, m]) => `
+                      <button type="button" class="mini-react-btn ${myRr === k ? "active" : ""}" data-reply-react="${c.id}:${r.id}:${k}">
+                        ${m.icon} ${rr[k] || 0}
+                      </button>
+                    `).join("")}
+                  </div>
+                </div>
+              `;
+            }).join("");
+
+            const replyBoxHtml = activeReplyCommentId === c.id ? `
+              <div style="display:flex;gap:6px;margin-top:8px">
+                <input id="replyInput-${c.id}" class="input" placeholder="Reply ရေးရန်..." />
+                <button type="button" class="btn btn-accent" data-send-reply="${c.id}">Reply</button>
+              </div>
+            ` : "";
+
+            return `
+              <div class="comment-item">
+                <div class="comment-head">
+                  <strong>${escapeHtml(c.author)}</strong>
+                  <span class="muted">${escapeHtml(c.time || "now")}</span>
+                </div>
+                <div class="comment-body">${escapeHtml(c.text)}</div>
+                <div class="comment-actions">
+                  ${Object.entries(REACTIONS).map(([k, m]) => `
+                    <button type="button" class="mini-react-btn ${myCr === k ? "active" : ""}" data-comment-react="${c.id}:${k}">
+                      ${m.icon} ${cr[k] || 0}
+                    </button>
+                  `).join("")}
+                  <button type="button" class="mini-react-btn" data-toggle-reply="${c.id}">↩ Reply</button>
+                </div>
+                <div class="reply-list">${repliesHtml}</div>
+                ${replyBoxHtml}
+              </div>
+            `;
+          }).join("") || `<p class="muted">Comment မရှိသေးပါ။ ပထမဆုံး comment ရေးကြည့်ပါ။</p>`}
+        </div>
+      </div>
+    `
+    : "";
+
+  return `
+    <article class="card fb-post" data-post-id="${p.id}">
+      <div class="fb-post-head">
+        <button type="button" class="fb-author-wrap" data-open-seller="${escapeHtml(p.seller)}">
+          <div class="avatar">${escapeHtml(p.seller.slice(0, 2).toUpperCase())}</div>
+          <div>
+            <strong>${escapeHtml(p.seller)}</strong>
+            <div class="muted">${escapeHtml(p.time)} · ${escapeHtml(p.city)} · ${escapeHtml(p.privacy)}</div>
+          </div>
+        </button>
+        <span class="type-pill">${p.type === "video" ? "🎥 Video" : "🖼️ Photo"}</span>
+      </div>
+
+      <div class="fb-caption">${escapeHtml(state.lang === "my" ? p.captionMy : p.captionEn)}</div>
+
+      <div class="fb-price-bar">
+        <span class="muted">${escapeHtml(p.category)}</span>
+        <span class="price">${formatMMK(p.price)}</span>
+      </div>
+
+      <div class="fb-media-wrap">${mediaHtml}</div>
+
+      <div class="fb-stats">
+        <span>👍 ${p.reactions.like} · ❤️ ${p.reactions.love} · 😂 ${p.reactions.haha} · 😡 ${p.reactions.angry} (${totalReact})</span>
+        <span>${totalComments} comments · ${p.shares} shares</span>
+      </div>
+
+      <div class="fb-actions">
+        <div class="reaction-picker-wrap">
+          <div class="reaction-picker ${openReactionPostId === p.id ? "open" : ""}">
+            ${Object.entries(REACTIONS).map(([key, meta]) => `
+              <button type="button" class="reaction-opt" data-react-post="${p.id}" data-react-key="${key}" title="${meta.labelEn}">${meta.icon}</button>
+            `).join("")}
+          </div>
+          <button type="button" class="fb-action-btn ${myReaction ? "active" : ""}" data-toggle-picker="${p.id}" style="width:100%">
+            ${activeMeta.icon} ${myReaction ? (state.lang === "my" ? activeMeta.labelMy : activeMeta.labelEn) : "Like"}
+          </button>
+        </div>
+        <button type="button" class="fb-action-btn ${withInlineComments ? "active" : ""}" data-comment-post="${p.id}">💬 Comment</button>
+        <button type="button" class="fb-action-btn" data-share-post="${p.id}">↗️ Share</button>
+        <button type="button" class="fb-action-btn ${isSaved ? "active" : ""}" data-save-post="${p.id}">🔖 ${isSaved ? "Saved" : "Save"}</button>
+        <button type="button" class="fb-action-btn buy-btn" data-buy-post="${p.id}">🛒 ဝယ်</button>
+      </div>
+
+      ${commentSectionHtml}
+    </article>
+  `;
+}
+
 function renderHome() {
+  if (activePostThreadId) {
+    const post = state.posts.find((p) => p.id === activePostThreadId);
+    if (post) {
+      return `
+        <div class="thread-topbar">
+          <button type="button" id="backToFeedBtn" class="btn btn-outline">← Feed သို့ ပြန်ရန်</button>
+          <span class="muted">Post & Comments</span>
+        </div>
+        ${renderPostCard(post, true)}
+      `;
+    }
+    activePostThreadId = null;
+  }
+
   const q = state.search.trim().toLowerCase();
   const filtered = state.posts.filter((p) => {
     const matchType = state.filterType === "all" || p.type === state.filterType;
@@ -120,72 +284,18 @@ function renderHome() {
   ];
 
   return `
-    <input
-      id="searchInput"
-      class="search-box"
-      placeholder="${state.lang === "my" ? "စိတ်ကြိုက်ရှာရန် (ပစ္စည်း၊ ရောင်းသူ၊ မြို့၊ အမျိုးအစား)..." : "Search anything (item, seller, city, category)..."}"
-      value="${escapeHtml(state.search)}"
-    />
+    <div id="searchSticky" class="search-sticky ${searchBarVisible ? "" : "search-hidden"}">
+      <input
+        id="searchInput"
+        class="search-box"
+        placeholder="${state.lang === "my" ? "စိတ်ကြိုက်ရှာရန် (ပစ္စည်း၊ ရောင်းသူ၊ မြို့၊ အမျိုးအစား)..." : "Search anything (item, seller, city, category)..."}"
+        value="${escapeHtml(state.search)}"
+      />
+    </div>
     <div class="chips">
       ${filters.map((f) => `<button type="button" class="chip ${state.filterType === f.key ? "active" : ""}" data-ftype="${f.key}">${f.label}</button>`).join("")}
     </div>
-    ${filtered.map((p) => {
-      const myReaction = state.userReactions[p.id];
-      const activeMeta = myReaction ? REACTIONS[myReaction] : REACTIONS.like;
-      const isSaved = state.savedIds.includes(p.id);
-      const totalReact = getTotalReactions(p);
-      const totalComments = countCommentsAndReplies(p);
-      const mediaHtml =
-        p.type === "video"
-          ? `<video class="fb-media" src="${p.mediaUrl}" poster="${p.posterUrl || ""}" controls playsinline preload="metadata"></video>`
-          : `<img class="fb-media" src="${p.mediaUrl}" alt="${escapeHtml(p.category)}" loading="lazy" />`;
-
-      return `
-        <article class="card fb-post" data-post-id="${p.id}">
-          <div class="fb-post-head">
-            <div class="fb-author-wrap">
-              <div class="avatar">${escapeHtml(p.seller.slice(0, 2).toUpperCase())}</div>
-              <div>
-                <strong>${escapeHtml(p.seller)}</strong>
-                <div class="muted">${escapeHtml(p.time)} · ${escapeHtml(p.city)} · ${escapeHtml(p.privacy)}</div>
-              </div>
-            </div>
-            <span class="type-pill">${p.type === "video" ? "🎥 Video" : "🖼️ Photo"}</span>
-          </div>
-
-          <div class="fb-caption">${escapeHtml(state.lang === "my" ? p.captionMy : p.captionEn)}</div>
-
-          <div class="fb-price-bar">
-            <span class="muted">${escapeHtml(p.category)}</span>
-            <span class="price">${formatMMK(p.price)}</span>
-          </div>
-
-          <div class="fb-media-wrap">${mediaHtml}</div>
-
-          <div class="fb-stats">
-            <span>👍 ${p.reactions.like} · ❤️ ${p.reactions.love} · 😂 ${p.reactions.haha} · 😡 ${p.reactions.angry} (${totalReact})</span>
-            <span>${totalComments} comments · ${p.shares} shares</span>
-          </div>
-
-          <div class="fb-actions">
-            <div class="reaction-picker-wrap">
-              <div class="reaction-picker ${openReactionPostId === p.id ? "open" : ""}">
-                ${Object.entries(REACTIONS).map(([key, meta]) => `
-                  <button type="button" class="reaction-opt" data-react-post="${p.id}" data-react-key="${key}" title="${meta.labelEn}">${meta.icon}</button>
-                `).join("")}
-              </div>
-              <button type="button" class="fb-action-btn ${myReaction ? "active" : ""}" data-toggle-picker="${p.id}" style="width:100%">
-                ${activeMeta.icon} ${myReaction ? (state.lang === "my" ? activeMeta.labelMy : activeMeta.labelEn) : "Like"}
-              </button>
-            </div>
-            <button type="button" class="fb-action-btn" data-comment-post="${p.id}">💬 Comment</button>
-            <button type="button" class="fb-action-btn" data-share-post="${p.id}">↗️ Share</button>
-            <button type="button" class="fb-action-btn ${isSaved ? "active" : ""}" data-save-post="${p.id}">🔖 ${isSaved ? "Saved" : "Save"}</button>
-            <button type="button" class="fb-action-btn buy-btn" data-buy-post="${p.id}">🛒 ဝယ်</button>
-          </div>
-        </article>
-      `;
-    }).join("") || `<div class="card muted">ရှာဖွေမှုနဲ့ ကိုက်ညီတဲ့ Post မတွေ့ပါ။</div>`}
+    ${filtered.map((p) => renderPostCard(p, false)).join("") || `<div class="card muted">ရှာဖွေမှုနဲ့ ကိုက်ညီတဲ့ Post မတွေ့ပါ။</div>`}
   `;
 }
 
@@ -282,13 +392,94 @@ function render() {
   bindScreenEvents();
 }
 
-/* FB-Style Buy Confirmation Modal (Price + Bank Password + Confirm / Cancel) */
+/* Lightbox: View photo alone + Save to phone */
+function openPhotoLightbox(url, filename) {
+  const modal = document.getElementById("utilityModal");
+  const card = modal.querySelector(".modal-card");
+  card.classList.add("lightbox-card");
+  document.getElementById("modalTitle").textContent = "ပုံကြည့်ရန်";
+  document.getElementById("modalBody").innerHTML = `
+    <img class="lightbox-img" src="${escapeHtml(url)}" alt="Photo preview" />
+    <div style="display:flex;gap:8px">
+      <button type="button" id="savePhotoBtn" class="btn btn-accent" style="flex:1">📥 ဖုန်းထဲ Save မည်</button>
+      <a class="btn btn-outline" href="${escapeHtml(url)}" download="${escapeHtml(filename)}" target="_blank" rel="noopener">Open</a>
+    </div>
+  `;
+  modal.classList.remove("hidden");
+
+  document.getElementById("savePhotoBtn").onclick = async () => {
+    try {
+      const res = await fetch(url);
+      const blob = await res.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = blobUrl;
+      a.download = filename || "bmk-photo.jpg";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 1500);
+    } catch {
+      window.open(url, "_blank", "noopener");
+    }
+  };
+}
+
+/* Seller Profile Modal */
+function openSellerProfileModal(sellerName) {
+  const profile = SELLER_PROFILES[sellerName] || {
+    bio: "BMK Marketplace seller account.",
+    city: "Myanmar",
+    rating: "4.7 ★",
+    joined: "2025"
+  };
+  const sellerPosts = state.posts.filter((p) => p.seller === sellerName);
+  const isFollowed = state.followedSellers.includes(sellerName);
+
+  const modal = document.getElementById("utilityModal");
+  modal.querySelector(".modal-card").classList.remove("lightbox-card");
+  document.getElementById("modalTitle").textContent = sellerName;
+  document.getElementById("modalBody").innerHTML = `
+    <div class="card" style="margin-bottom:12px">
+      <div class="fb-author-wrap" style="margin-bottom:8px">
+        <div class="avatar">${escapeHtml(sellerName.slice(0, 2).toUpperCase())}</div>
+        <div>
+          <strong>${escapeHtml(sellerName)}</strong>
+          <div class="muted">${escapeHtml(profile.city)} · ${escapeHtml(profile.rating)} · Joined ${escapeHtml(profile.joined)}</div>
+        </div>
+      </div>
+      <p style="font-size:13px;margin:0 0 10px">${escapeHtml(profile.bio)}</p>
+      <button type="button" id="followSellerBtn" class="btn ${isFollowed ? "btn-outline" : "btn-accent"}">
+        ${isFollowed ? "Following ✓" : "+ Follow"}
+      </button>
+    </div>
+    <strong>Posts by ${escapeHtml(sellerName)} (${sellerPosts.length})</strong>
+    ${sellerPosts.map((p) => `
+      <div class="chat-bubble" style="margin-top:8px">
+        <div>${escapeHtml(state.lang === "my" ? p.captionMy : p.captionEn)}</div>
+        <div class="price" style="margin-top:4px">${formatMMK(p.price)}</div>
+      </div>
+    `).join("") || `<p class="muted">Post မရှိသေးပါ။</p>`}
+  `;
+  modal.classList.remove("hidden");
+
+  document.getElementById("followSellerBtn").onclick = () => {
+    const idx = state.followedSellers.indexOf(sellerName);
+    if (idx >= 0) state.followedSellers.splice(idx, 1);
+    else state.followedSellers.push(sellerName);
+    saveState();
+    openSellerProfileModal(sellerName);
+  };
+}
+
+/* FB-Style Buy Confirmation Modal */
 function openBuyConfirmModal(postId) {
   const post = state.posts.find((p) => p.id === postId);
   if (!post) return;
 
   const titleText = state.lang === "my" ? post.captionMy : post.captionEn;
   const modal = document.getElementById("utilityModal");
+  modal.querySelector(".modal-card").classList.remove("lightbox-card");
   document.getElementById("modalTitle").textContent = state.lang === "my" ? "ဝယ်ယူမှု အတည်ပြုရန်" : "Confirm Purchase";
   document.getElementById("modalBody").innerHTML = `
     <div class="checkout-summary">
@@ -361,14 +552,12 @@ function openBuyConfirmModal(postId) {
   };
 }
 
-/* FB-Style Comments + Replies + Reactions */
-function toggleCommentReaction(post, comment, key) {
+function toggleCommentReaction(comment, key) {
   comment.reactions = comment.reactions || { like: 0, love: 0, haha: 0, angry: 0 };
   const prev = state.commentReactions[comment.id];
   if (prev && comment.reactions[prev] > 0) comment.reactions[prev] -= 1;
-  if (prev === key) {
-    delete state.commentReactions[comment.id];
-  } else {
+  if (prev === key) delete state.commentReactions[comment.id];
+  else {
     comment.reactions[key] = (comment.reactions[key] || 0) + 1;
     state.commentReactions[comment.id] = key;
   }
@@ -379,154 +568,24 @@ function toggleReplyReaction(reply, key) {
   reply.reactions = reply.reactions || { like: 0, love: 0, haha: 0, angry: 0 };
   const prev = state.replyReactions[reply.id];
   if (prev && reply.reactions[prev] > 0) reply.reactions[prev] -= 1;
-  if (prev === key) {
-    delete state.replyReactions[reply.id];
-  } else {
+  if (prev === key) delete state.replyReactions[reply.id];
+  else {
     reply.reactions[key] = (reply.reactions[key] || 0) + 1;
     state.replyReactions[reply.id] = key;
   }
   saveState();
 }
 
-function openCommentModal(postId) {
-  const post = state.posts.find((p) => p.id === postId);
-  if (!post) return;
-
-  const modal = document.getElementById("utilityModal");
-  document.getElementById("modalTitle").textContent = `Comments · ${post.seller}`;
-  document.getElementById("modalBody").innerHTML = `
-    <div id="commentList">
-      ${(post.comments || []).map((c) => {
-        const cr = c.reactions || { like: 0, love: 0, haha: 0, angry: 0 };
-        const myCr = state.commentReactions[c.id];
-        const repliesHtml = (c.replies || []).map((r) => {
-          const rr = r.reactions || { like: 0, love: 0, haha: 0, angry: 0 };
-          const myRr = state.replyReactions[r.id];
-          return `
-            <div class="reply-item">
-              <div class="comment-head">
-                <strong>${escapeHtml(r.author)}</strong>
-                <span class="muted">${escapeHtml(r.time || "now")}</span>
-              </div>
-              <div class="comment-body">${escapeHtml(r.text)}</div>
-              <div class="comment-actions">
-                ${Object.entries(REACTIONS).map(([k, m]) => `
-                  <button type="button" class="mini-react-btn ${myRr === k ? "active" : ""}" data-reply-react="${c.id}:${r.id}:${k}">
-                    ${m.icon} ${rr[k] || 0}
-                  </button>
-                `).join("")}
-              </div>
-            </div>
-          `;
-        }).join("");
-
-        const replyBoxHtml = activeReplyCommentId === c.id ? `
-          <div style="display:flex;gap:6px;margin-top:8px">
-            <input id="replyInput-${c.id}" class="input" placeholder="Reply ရေးရန်..." />
-            <button type="button" class="btn btn-accent" data-send-reply="${c.id}">Reply</button>
-          </div>
-        ` : "";
-
-        return `
-          <div class="comment-item">
-            <div class="comment-head">
-              <strong>${escapeHtml(c.author)}</strong>
-              <span class="muted">${escapeHtml(c.time || "now")}</span>
-            </div>
-            <div class="comment-body">${escapeHtml(c.text)}</div>
-            <div class="comment-actions">
-              ${Object.entries(REACTIONS).map(([k, m]) => `
-                <button type="button" class="mini-react-btn ${myCr === k ? "active" : ""}" data-comment-react="${c.id}:${k}">
-                  ${m.icon} ${cr[k] || 0}
-                </button>
-              `).join("")}
-              <button type="button" class="mini-react-btn" data-toggle-reply="${c.id}">↩ Reply</button>
-            </div>
-            <div class="reply-list">${repliesHtml}</div>
-            ${replyBoxHtml}
-          </div>
-        `;
-      }).join("") || `<p class="muted">Comment မရှိသေးပါ။ ပထမဆုံး comment ရေးကြည့်ပါ။</p>`}
-    </div>
-
-    <div style="display:flex;gap:8px;margin-top:12px">
-      <input id="commentInput" class="input" placeholder="Comment ရေးရန်..." />
-      <button type="button" id="addCommentBtn" class="btn btn-accent">Post</button>
-    </div>
-  `;
-  modal.classList.remove("hidden");
-
-  document.getElementById("addCommentBtn").onclick = () => {
-    const input = document.getElementById("commentInput");
-    const text = input.value.trim();
-    if (!text) return;
-    post.comments.push({
-      id: `c_${Date.now()}`,
-      author: session.name || "Me",
-      time: "Just now",
-      text,
-      reactions: { like: 0, love: 0, haha: 0, angry: 0 },
-      replies: []
-    });
-    saveState();
-    openCommentModal(postId);
-    render();
-  };
-
-  document.querySelectorAll("[data-comment-react]").forEach((btn) => {
-    btn.onclick = () => {
-      const [cid, key] = btn.dataset.commentReact.split(":");
-      const comment = post.comments.find((x) => x.id === cid);
-      if (!comment) return;
-      toggleCommentReaction(post, comment, key);
-      openCommentModal(postId);
-    };
-  });
-
-  document.querySelectorAll("[data-reply-react]").forEach((btn) => {
-    btn.onclick = () => {
-      const [cid, rid, key] = btn.dataset.replyReact.split(":");
-      const comment = post.comments.find((x) => x.id === cid);
-      const reply = comment && (comment.replies || []).find((x) => x.id === rid);
-      if (!reply) return;
-      toggleReplyReaction(reply, key);
-      openCommentModal(postId);
-    };
-  });
-
-  document.querySelectorAll("[data-toggle-reply]").forEach((btn) => {
-    btn.onclick = () => {
-      const cid = btn.dataset.toggleReply;
-      activeReplyCommentId = activeReplyCommentId === cid ? null : cid;
-      openCommentModal(postId);
-    };
-  });
-
-  document.querySelectorAll("[data-send-reply]").forEach((btn) => {
-    btn.onclick = () => {
-      const cid = btn.dataset.sendReply;
-      const input = document.getElementById(`replyInput-${cid}`);
-      const text = input && input.value.trim();
-      if (!text) return;
-      const comment = post.comments.find((x) => x.id === cid);
-      if (!comment) return;
-      comment.replies = comment.replies || [];
-      comment.replies.push({
-        id: `r_${Date.now()}`,
-        author: session.name || "Me",
-        time: "Just now",
-        text,
-        reactions: { like: 0, love: 0, haha: 0, angry: 0 }
-      });
-      activeReplyCommentId = null;
-      saveState();
-      openCommentModal(postId);
-      render();
-    };
-  });
-}
-
 function bindScreenEvents() {
+  const backBtn = document.getElementById("backToFeedBtn");
+  if (backBtn) {
+    backBtn.addEventListener("click", () => {
+      activePostThreadId = null;
+      activeReplyCommentId = null;
+      render();
+    });
+  }
+
   const search = document.getElementById("searchInput");
   if (search) {
     search.addEventListener("input", (e) => {
@@ -549,6 +608,14 @@ function bindScreenEvents() {
     });
   });
 
+  document.querySelectorAll("[data-photo-url]").forEach((img) => {
+    img.addEventListener("click", () => openPhotoLightbox(img.dataset.photoUrl, img.dataset.photoName));
+  });
+
+  document.querySelectorAll("[data-open-seller]").forEach((btn) => {
+    btn.addEventListener("click", () => openSellerProfileModal(btn.dataset.openSeller));
+  });
+
   document.querySelectorAll("[data-toggle-picker]").forEach((btn) => {
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -568,14 +635,11 @@ function bindScreenEvents() {
 
       const prevKey = state.userReactions[pid];
       if (prevKey && post.reactions[prevKey] > 0) post.reactions[prevKey] -= 1;
-
-      if (prevKey === key) {
-        delete state.userReactions[pid];
-      } else {
+      if (prevKey === key) delete state.userReactions[pid];
+      else {
         post.reactions[key] = (post.reactions[key] || 0) + 1;
         state.userReactions[pid] = key;
       }
-
       openReactionPostId = null;
       saveState();
       render();
@@ -584,8 +648,91 @@ function bindScreenEvents() {
 
   document.querySelectorAll("[data-comment-post]").forEach((btn) => {
     btn.addEventListener("click", () => {
+      const pid = btn.dataset.commentPost;
+      activePostThreadId = activePostThreadId === pid ? null : pid;
       activeReplyCommentId = null;
-      openCommentModal(btn.dataset.commentPost);
+      render();
+      if (activePostThreadId) {
+        const el = document.getElementById("inlineCommentSection");
+        if (el) el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    });
+  });
+
+  const addCommentBtn = document.getElementById("addCommentBtn");
+  if (addCommentBtn && activePostThreadId) {
+    addCommentBtn.addEventListener("click", () => {
+      const post = state.posts.find((p) => p.id === activePostThreadId);
+      const input = document.getElementById("commentInput");
+      const text = input && input.value.trim();
+      if (!post || !text) return;
+      post.comments.push({
+        id: `c_${Date.now()}`,
+        author: session.name || "Me",
+        time: "Just now",
+        text,
+        reactions: { like: 0, love: 0, haha: 0, angry: 0 },
+        replies: []
+      });
+      saveState();
+      render();
+    });
+  }
+
+  document.querySelectorAll("[data-comment-react]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const post = state.posts.find((p) => p.id === activePostThreadId);
+      if (!post) return;
+      const [cid, key] = btn.dataset.commentReact.split(":");
+      const comment = post.comments.find((x) => x.id === cid);
+      if (!comment) return;
+      toggleCommentReaction(comment, key);
+      render();
+    });
+  });
+
+  document.querySelectorAll("[data-reply-react]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const post = state.posts.find((p) => p.id === activePostThreadId);
+      if (!post) return;
+      const [cid, rid, key] = btn.dataset.replyReact.split(":");
+      const comment = post.comments.find((x) => x.id === cid);
+      const reply = comment && (comment.replies || []).find((x) => x.id === rid);
+      if (!reply) return;
+      toggleReplyReaction(reply, key);
+      render();
+    });
+  });
+
+  document.querySelectorAll("[data-toggle-reply]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const cid = btn.dataset.toggleReply;
+      activeReplyCommentId = activeReplyCommentId === cid ? null : cid;
+      render();
+    });
+  });
+
+  document.querySelectorAll("[data-send-reply]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const post = state.posts.find((p) => p.id === activePostThreadId);
+      if (!post) return;
+      const cid = btn.dataset.sendReply;
+      const input = document.getElementById(`replyInput-${cid}`);
+      const text = input && input.value.trim();
+      if (!text) return;
+      const comment = post.comments.find((x) => x.id === cid);
+      if (!comment) return;
+      comment.replies = comment.replies || [];
+      comment.replies.push({
+        id: `r_${Date.now()}`,
+        author: session.name || "Me",
+        time: "Just now",
+        text,
+        reactions: { like: 0, love: 0, haha: 0, angry: 0 }
+      });
+      activeReplyCommentId = null;
+      saveState();
+      render();
     });
   });
 
@@ -665,6 +812,7 @@ function bindScreenEvents() {
 
 function openUtilityModal(type) {
   const modal = document.getElementById("utilityModal");
+  modal.querySelector(".modal-card").classList.remove("lightbox-card");
   const title = document.getElementById("modalTitle");
   const body = document.getElementById("modalBody");
 
@@ -730,6 +878,27 @@ function openUtilityModal(type) {
   modal.classList.remove("hidden");
 }
 
+// Scroll-aware search bar: hide on scroll down, reveal on slight scroll up
+window.addEventListener("scroll", () => {
+  if (state.tab !== "home" || activePostThreadId) return;
+  const currentY = window.scrollY;
+  const delta = currentY - lastScrollY;
+  const sticky = document.getElementById("searchSticky");
+
+  if (currentY <= 24) {
+    searchBarVisible = true;
+  } else if (delta > 12) {
+    searchBarVisible = false;
+  } else if (delta < -8) {
+    searchBarVisible = true;
+  }
+
+  if (sticky) {
+    sticky.classList.toggle("search-hidden", !searchBarVisible);
+  }
+  lastScrollY = currentY;
+}, { passive: true });
+
 document.addEventListener("click", () => {
   if (openReactionPostId) {
     openReactionPostId = null;
@@ -740,7 +909,9 @@ document.addEventListener("click", () => {
 document.querySelectorAll(".nav-item").forEach((btn) => {
   btn.addEventListener("click", () => {
     state.tab = btn.dataset.tab;
+    activePostThreadId = null;
     openReactionPostId = null;
+    searchBarVisible = true;
     saveState();
     render();
   });
@@ -751,7 +922,9 @@ document.querySelectorAll("[data-open-modal]").forEach((btn) => {
 });
 
 document.getElementById("closeModalBtn").addEventListener("click", () => {
-  document.getElementById("utilityModal").classList.add("hidden");
+  const modal = document.getElementById("utilityModal");
+  modal.querySelector(".modal-card").classList.remove("lightbox-card");
+  modal.classList.add("hidden");
 });
 
 render();
