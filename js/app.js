@@ -1,8 +1,10 @@
 const SESSION_KEY = "bmk_session_v1";
-const STATE_KEY = "bmk_state_v10";
-const PREV_STATE_KEYS = ["bmk_state_v9", "bmk_state_v8", "bmk_state_v7", "bmk_state_v6", "bmk_state_v5"];
+const STATE_KEY = "bmk_state_v11";
+const PREV_STATE_KEYS = ["bmk_state_v10", "bmk_state_v9", "bmk_state_v8", "bmk_state_v7", "bmk_state_v6", "bmk_state_v5"];
 const MAX_VIDEO_SECONDS = 180;
 const AUTO_RELEASE_MS = 3 * 60 * 60 * 1000;
+const WITHDRAW_WINDOW_MS = 60 * 60 * 1000; // 1 hour window to click Withdraw
+const FEE_RATE = 0.001; // 0.1%
 
 const session = JSON.parse(localStorage.getItem(SESSION_KEY) || "null");
 if (!session) {
@@ -44,6 +46,7 @@ const defaultState = {
   reservedMMK: 0,
   escrowMMK: 0,
   sellerWalletMMK: 0,
+  bmkPlatformFeeMMK: 0,
   bankPin: "123456",
   sellers: cloneData(baseData.sellers || {}),
   posts: cloneData(baseData.posts || []),
@@ -63,8 +66,13 @@ const defaultState = {
 };
 
 function normalizeWarehouseItem(item, index) {
+  const purchasedAt = item.purchasedAt || new Date().toISOString();
+  const deadline =
+    item.withdrawDeadline ||
+    new Date(new Date(purchasedAt).getTime() + WITHDRAW_WINDOW_MS).toISOString();
   return {
     id: item.id || `wh_${Date.now()}_${index}`,
+    orderId: item.orderId || "",
     title: item.title || "Item",
     price: Number(item.price || 0),
     emoji: item.emoji || "📦",
@@ -75,7 +83,10 @@ function normalizeWarehouseItem(item, index) {
     folder: item.folder || "",
     lockedAction: item.lockedAction || null,
     status: item.status || "In Warehouse",
-    purchasedAt: item.purchasedAt || new Date().toISOString()
+    purchasedAt,
+    withdrawDeadline: deadline,
+    storageFeeApplied: Boolean(item.storageFeeApplied),
+    storageFeeMMK: Number(item.storageFeeMMK || 0)
   };
 }
 
@@ -98,6 +109,7 @@ function loadState() {
     merged.auctionLots = Array.isArray(merged.auctionLots) ? merged.auctionLots : [];
     merged.soldArchive = Array.isArray(merged.soldArchive) ? merged.soldArchive : [];
     merged.escrowOrders = Array.isArray(merged.escrowOrders) ? merged.escrowOrders : [];
+    merged.notifications = Array.isArray(merged.notifications) ? merged.notifications : [];
     return merged;
   } catch {
     return cloneData(defaultState);
@@ -118,6 +130,19 @@ function saveState() {
 
 function formatMMK(num) {
   return `${Number(num || 0).toLocaleString()} MMK`;
+}
+
+function calcFee01Percent(amount) {
+  return Math.max(1, Math.round(Number(amount || 0) * FEE_RATE));
+}
+
+function pushNotification(text) {
+  state.notifications.unshift({
+    id: `n_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    text,
+    time: "Just now",
+    unread: true
+  });
 }
 
 function formatDateLabel(iso) {
@@ -168,11 +193,61 @@ function countCommentsAndReplies(post) {
 
 function releaseEscrowToSeller(ord, noteText) {
   if (!ord || ord.status === "Released" || ord.status === "Refunded") return false;
+  const sellerFee = calcFee01Percent(ord.price);
+  const netToSeller = Math.max(0, ord.price - sellerFee);
+
   state.escrowMMK = Math.max(0, state.escrowMMK - ord.price);
-  state.sellerWalletMMK = (state.sellerWalletMMK || 0) + ord.price;
+  state.sellerWalletMMK = (state.sellerWalletMMK || 0) + netToSeller;
+  state.bmkPlatformFeeMMK = (state.bmkPlatformFeeMMK || 0) + sellerFee;
+
+  ord.sellerFeeMMK = sellerFee;
+  ord.netSellerPayoutMMK = netToSeller;
   ord.status = "Released";
-  ord.officialNote = noteText;
+  ord.officialNote = `${noteText} (BMK ဝန်ဆောင်ခ 0.1%: ${formatMMK(sellerFee)} · ရောင်းသူရငွေ: ${formatMMK(netToSeller)})`;
+
+  pushNotification(
+    `💰 Escrow Released: ${ord.title} အတွက် ရောင်းသူထံ ${formatMMK(netToSeller)} လွှဲပြီး (BMK fee 0.1%: ${formatMMK(sellerFee)})။`
+  );
   return true;
+}
+
+function applyExpiredStorageFees(shouldRender = false) {
+  const now = Date.now();
+  let changed = false;
+
+  state.warehouse.forEach((raw, idx) => {
+    const item = normalizeWarehouseItem(raw, idx);
+    if (
+      item.status === "In Warehouse" &&
+      !item.lockedAction &&
+      !item.storageFeeApplied &&
+      now >= new Date(item.withdrawDeadline).getTime()
+    ) {
+      const fee = calcFee01Percent(item.price);
+      state.availableMMK = Math.max(0, state.availableMMK - fee);
+      state.bmkPlatformFeeMMK = (state.bmkPlatformFeeMMK || 0) + fee;
+      item.storageFeeApplied = true;
+      item.storageFeeMMK = fee;
+      item.status = "Stored at BMK Office";
+      state.warehouse[idx] = item;
+
+      const ord = state.escrowOrders.find((o) => o.id === item.orderId);
+      if (ord && ord.status === "Escrow Held") {
+        ord.deliveryRoute = "BMK Office";
+        ord.officialNote = "၁ နာရီအတွင်း ထုတ်ယူမည် မနှိပ်သဖြင့် Delivery က BMK ရုံးသို့ ပို့ရမည်။";
+      }
+
+      pushNotification(
+        `🏛️ ၁ နာရီကျော်သွားသဖြင့် "${item.title}" ကို BMK ရုံးက ထိန်းသိမ်းထားပြီး ထိန်းသိမ်းခ 0.1% (${formatMMK(fee)}) ဖြတ်တောက်လိုက်ပါပြီ။`
+      );
+      changed = true;
+    }
+  });
+
+  if (changed) {
+    saveState();
+    if (shouldRender) render();
+  }
 }
 
 function processAutoReleases(shouldRender = false) {
@@ -536,6 +611,15 @@ function renderWarehouse() {
     list.sort((a, b) => new Date(b.purchasedAt) - new Date(a.purchasedAt));
   }
 
+  const noticeCardHtml = `
+    <div class="card box-draft-banner">
+      <strong>⚠️ Warehouse ထိန်းသိမ်းခ & ၁ နာရီ စည်းမျဉ်း</strong>
+      <div class="muted" style="margin-top:4px;line-height:1.5">
+        ဝယ်ပြီး <strong>၁ နာရီအတွင်း</strong> "ပစ္စည်းထုတ်ယူမည်" ကို နှိပ်မှ Delivery က ဝယ်သူထံ တိုက်ရိုက်ပို့မည်။ ကျော်သွားပါက (သို့မဟုတ် တခြားခလုတ်နှိပ်/မနှိပ်ပါက) Delivery က <strong>BMK ရုံးသို့ ပို့မည်</strong>ဖြစ်ပြီး ထိန်းသိမ်းခအဖြစ် ဝယ်သူထံမှ ပစ္စည်းတန်ဖိုး၏ <strong>0.1%</strong> ကို ဖြတ်တောက်ပါမည်။ နောင်မှ ထုတ်ယူပါက BMK ရုံးက Delivery အပ်ပြီး ပို့ပေးပါမည်။
+      </div>
+    </div>
+  `;
+
   const boxBannerHtml =
     boxDraftCount > 0
       ? `
@@ -566,6 +650,13 @@ function renderWarehouse() {
           const inBox = state.boxDraftIds.includes(item.id);
           const lock = item.lockedAction || (inBox ? "box" : null);
           const isLockedByOther = (actionName) => lock !== null && lock !== actionName;
+          const within1Hour = Date.now() < new Date(item.withdrawDeadline).getTime() && !lock;
+          const withdrawLabel =
+            item.status === "Stored at BMK Office"
+              ? "1. BMK ရုံးမှ ထုတ်ယူမယ်"
+              : within1Hour
+                ? `1. ထုတ်ယူမယ် (${formatCountdown(item.withdrawDeadline)})`
+                : "1. ထုတ်ယူမယ် (BMK ရုံးမှပို့မည်)";
 
           return `
             <article class="card card-row">
@@ -574,14 +665,14 @@ function renderWarehouse() {
                 <strong>${escapeHtml(item.title)}</strong>
                 <div class="price">ဝယ်ရင်း: ${formatMMK(item.price)}</div>
                 <div class="warehouse-item-meta">
-                  <span class="status-badge ${item.status === "Withdrawn" ? "done" : ""}">${escapeHtml(item.status)}</span>
+                  <span class="status-badge ${item.status === "Withdrawn" || item.status === "Shipping from BMK Office" ? "done" : item.status === "Stored at BMK Office" ? "courier" : ""}">${escapeHtml(item.status)}</span>
                   <span class="type-pill">${escapeHtml(item.category)}</span>
                   <span class="type-pill">${item.folder ? `📁 ${escapeHtml(item.folder)}` : "Auto Category"}</span>
-                  <span class="muted">${escapeHtml(formatDateLabel(item.purchasedAt))}</span>
+                  ${item.storageFeeApplied ? `<span class="status-badge dispute">0.1% Fee: ${formatMMK(item.storageFeeMMK)}</span>` : ""}
                 </div>
 
                 <div class="warehouse-action-grid">
-                  <button type="button" class="wh-act-btn ${lock === "withdraw" ? "selected-lock" : ""} ${isLockedByOther("withdraw") ? "locked" : ""}" data-wh-withdraw="${escapeHtml(item.id)}" ${isLockedByOther("withdraw") ? "disabled" : ""}>1. ပစ္စည်းထုတ်ယူမယ်</button>
+                  <button type="button" class="wh-act-btn ${lock === "withdraw" ? "selected-lock" : ""} ${isLockedByOther("withdraw") ? "locked" : ""}" data-wh-withdraw="${escapeHtml(item.id)}" ${isLockedByOther("withdraw") ? "disabled" : ""}>${escapeHtml(withdrawLabel)}</button>
                   <button type="button" class="wh-act-btn accent ${lock === "resell" ? "selected-lock" : ""} ${isLockedByOther("resell") ? "locked" : ""}" data-wh-resell="${escapeHtml(item.id)}" ${isLockedByOther("resell") ? "disabled" : ""}>2. ပြန်ရောင်းမည်</button>
                   <button type="button" class="wh-act-btn primary ${lock === "auction" ? "selected-lock" : ""} ${isLockedByOther("auction") ? "locked" : ""}" data-wh-auction="${escapeHtml(item.id)}" ${isLockedByOther("auction") ? "disabled" : ""}>3. လေလံတင်မယ်</button>
                   <button type="button" class="wh-act-btn box ${lock === "box" ? "selected-lock" : ""} ${isLockedByOther("box") ? "locked" : ""}" data-wh-box-add="${escapeHtml(item.id)}" ${isLockedByOther("box") ? "disabled" : ""}>${inBox ? "4. Box ထဲမှာ ✓" : "4. Box ပုံစံနဲ့လေလံတင်မယ်"}</button>
@@ -603,10 +694,11 @@ function renderWarehouse() {
       <div class="warehouse-stats">
         <div class="stat-box"><span class="muted">Items</span><strong>${visibleItems.length}</strong></div>
         <div class="stat-box"><span class="muted">Escrow Held</span><strong>${formatMMK(state.escrowMMK)}</strong></div>
-        <div class="stat-box"><span class="muted">Seller Wallet</span><strong>${formatMMK(state.sellerWalletMMK)}</strong></div>
+        <div class="stat-box"><span class="muted">BMK Fee (0.1%)</span><strong>${formatMMK(state.bmkPlatformFeeMMK)}</strong></div>
       </div>
       <div class="muted" style="margin-top:6px">Total Warehouse Value: ${formatMMK(totalSpent)}</div>
     </div>
+    ${noticeCardHtml}
     <div class="chips">
       ${filterTabs.map((t) => `<button type="button" class="chip ${state.warehouseFilter === t.key ? "active" : ""}" data-wh-tab="${t.key}">${t.label}</button>`).join("")}
     </div>
@@ -624,7 +716,7 @@ function renderDeliveryPage() {
     <div class="card">
       <h3 style="margin:0">🚚 Delivery Services (BMK Partner Hub)</h3>
       <div class="muted" style="margin-top:4px">
-        အပြင် Delivery (Exp Delivery, KEX, Flash, Royal) စနစ်နှင့် ချိတ်ဆက်ပြီး ပို့ဆောင်မှုကို BMK သို့ တိုက်ရိုက်အတည်ပြုပေးသော စာမျက်နှာဖြစ်သည်။ User များက Delivery status ကို ကိုယ်တိုင်ပြောင်းလဲခွင့် မရှိပါ။
+        အရောင်းအဝယ်တိုင်းတွင် ရောင်းသူဘက်မှ ဝန်ဆောင်ခ <strong>0.1%</strong> ပေးဆောင်ရမည်။ ဝယ်ပြီး ၁ နာရီအတွင်း ထုတ်ယူမည်မနှိပ်ပါက Delivery က BMK ရုံးသို့ ပို့ရမည်။
       </div>
     </div>
 
@@ -644,18 +736,21 @@ function renderDeliveryPage() {
                       ? "courier"
                       : "";
 
+              const feePreview = calcFee01Percent(ord.price);
+
               return `
                 <article class="card">
                   <div class="card-row">
                     <div>
                       <strong>${escapeHtml(ord.emoji || "📦")} ${escapeHtml(ord.title)}</strong>
                       <div class="muted">Seller: ${escapeHtml(ord.seller)} → Buyer: ${escapeHtml(ord.buyer)}</div>
-                      <div class="price">${formatMMK(ord.price)}</div>
+                      <div class="price">${formatMMK(ord.price)} <span class="muted">(0.1% Fee: ${formatMMK(feePreview)})</span></div>
                     </div>
                     <span class="status-badge ${badgeClass}">${escapeHtml(ord.status)}</span>
                   </div>
 
                   <div class="warehouse-item-meta" style="margin-top:8px">
+                    <span class="type-pill">📍 Route: ${escapeHtml(ord.deliveryRoute || "BMK Office")}</span>
                     <span class="type-pill">🚚 ${escapeHtml(ord.courier || "Not handed over")}</span>
                     <span class="type-pill">🔖 ${escapeHtml(ord.trackingCode || "No Waybill")}</span>
                     ${ord.handoverProofUrl ? `<a class="mini-react-btn" href="${escapeHtml(ord.handoverProofUrl)}" target="_blank" rel="noopener">🧾 ပြေစာကြည့်ရန်</a>` : ""}
@@ -673,6 +768,11 @@ function renderDeliveryPage() {
                     ${
                       isSeller && ord.status === "Escrow Held"
                         ? `<button type="button" class="btn btn-accent" data-seller-handover="${escapeHtml(ord.id)}">📤 ပစ္စည်းအပ်ပြီးကြောင်း တင်မည်</button>`
+                        : ""
+                    }
+                    ${
+                      ord.status === "Pending Courier Verification"
+                        ? `<button type="button" class="mini-react-btn active" data-bmk-confirm="${escapeHtml(ord.id)}">🏛️ BMK Confirm & Release (0.1% Fee)</button>`
                         : ""
                     }
                     ${
@@ -700,20 +800,6 @@ function renderDeliveryPage() {
             .join("")
         : `<div class="card muted">လက်ရှိ ပို့ဆောင်ရန် Order မရှိသေးပါ။</div>`
     }
-
-    <div class="card" style="border-style:dashed">
-      <strong>🔌 Delivery Partner API Webhook (Backend Only)</strong>
-      <div class="muted" style="margin-top:4px">
-        အပြင် Delivery (Exp Delivery) က BMK server ဆီ <code>POST /api/delivery/webhook</code> နဲ့ အတည်ပြုပေးရပါမယ် (User app ကနေ ခေါ်မရပါ)။
-      </div>
-      <pre style="background:var(--bg);padding:8px;border-radius:8px;font-size:11px;overflow-x:auto;margin:8px 0 0">{
-  "orderId": "esc_...",
-  "courier": "Exp Delivery",
-  "trackingCode": "EXP-2026-99481",
-  "event": "PICKUP_VERIFIED" | "DELIVERED",
-  "signature": "HMAC_SHA256_FROM_EXP_DELIVERY"
-}</pre>
-    </div>
   `;
 }
 
@@ -792,6 +878,7 @@ function renderAccount() {
           <strong>${escapeHtml(me)}</strong>
           <div class="muted">${escapeHtml(session.contact || "Guest mode")}</div>
           <div class="price">Seller Earnings: ${formatMMK(state.sellerWalletMMK)}</div>
+          <div class="muted">BMK Collected 0.1% Fees: ${formatMMK(state.bmkPlatformFeeMMK)}</div>
         </div>
       </div>
       <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">
@@ -829,6 +916,7 @@ function renderAccount() {
 }
 
 function render() {
+  applyExpiredStorageFees(false);
   processAutoReleases(false);
   applyShellPrefs();
   const container = document.getElementById("screenContainer");
@@ -974,6 +1062,8 @@ function openBuyConfirmModal(postId) {
   if (!post) return;
 
   const titleText = state.lang === "my" ? post.captionMy : post.captionEn;
+  const sellerFeePreview = calcFee01Percent(post.price);
+  const storageFeePreview = calcFee01Percent(post.price);
   const modal = document.getElementById("utilityModal");
   modal.querySelector(".modal-card").classList.remove("lightbox-card");
   document.getElementById("modalTitle").textContent = "Escrow ဖြင့် ဝယ်ယူမှု အတည်ပြုရန်";
@@ -981,7 +1071,8 @@ function openBuyConfirmModal(postId) {
     <div class="checkout-summary">
       <div class="checkout-row"><span class="muted">ပစ္စည်း</span><strong>${escapeHtml(titleText)}</strong></div>
       <div class="checkout-row"><span class="muted">ရောင်းသူ</span><span>${escapeHtml(post.seller)} (${escapeHtml(post.city)})</span></div>
-      <div class="checkout-row"><span class="muted">ငွေထိန်းစနစ်</span><span>🛡️ App Escrow (Delivery ပြီး 3h Auto-Release)</span></div>
+      <div class="checkout-row"><span class="muted">ရောင်းသူ ဝန်ဆောင်ခ (0.1%)</span><span>${formatMMK(sellerFeePreview)}</span></div>
+      <div class="checkout-row"><span class="muted">၁ နာရီကျော် ထိန်းသိမ်းခ (0.1%)</span><span>${formatMMK(storageFeePreview)}</span></div>
       <div class="checkout-total"><span>ပေးချေရမည့် ဈေးနှုန်း</span><span>${formatMMK(post.price)}</span></div>
     </div>
     <label class="muted" for="bankPassInput" style="display:block;margin-bottom:6px">ဘဏ်အကောင့် Password (Demo default: 123456)</label>
@@ -1009,13 +1100,18 @@ function openBuyConfirmModal(postId) {
       return;
     }
 
+    const nowMs = Date.now();
+    const purchasedAt = new Date(nowMs).toISOString();
+    const withdrawDeadline = new Date(nowMs + WITHDRAW_WINDOW_MS).toISOString();
+    const orderId = `esc_${nowMs}`;
     const buyer = session.name || "Demo Member";
+
     state.availableMMK -= post.price;
     state.escrowMMK += post.price;
-
     post.sold = true;
+
     state.soldArchive.unshift({
-      id: `sold_${Date.now()}`,
+      id: `sold_${nowMs}`,
       postId: post.id,
       seller: post.seller,
       buyer,
@@ -1023,11 +1119,11 @@ function openBuyConfirmModal(postId) {
       price: post.price,
       emoji: post.mediaEmoji || "📦",
       category: post.category || "General",
-      soldAt: new Date().toISOString()
+      soldAt: purchasedAt
     });
 
     state.escrowOrders.unshift({
-      id: `esc_${Date.now()}`,
+      id: orderId,
       postId: post.id,
       buyer,
       seller: post.seller,
@@ -1035,6 +1131,7 @@ function openBuyConfirmModal(postId) {
       price: post.price,
       emoji: post.mediaEmoji || "📦",
       category: post.category || "General",
+      deliveryRoute: "BMK Office",
       courier: "",
       trackingCode: "",
       handoverProofUrl: "",
@@ -1043,13 +1140,14 @@ function openBuyConfirmModal(postId) {
       deliveredAt: null,
       autoReleaseAt: null,
       complaintReason: "",
-      officialNote: "",
-      createdAt: new Date().toISOString()
+      officialNote: "၁ နာရီအတွင်း ထုတ်ယူမည်မနှိပ်ပါက Delivery က BMK ရုံးသို့ ပို့ရမည်။",
+      createdAt: purchasedAt
     });
 
     state.warehouse.unshift(
       normalizeWarehouseItem(
         {
+          orderId,
           title: titleText,
           price: post.price,
           emoji: post.mediaEmoji || "📦",
@@ -1060,17 +1158,22 @@ function openBuyConfirmModal(postId) {
           folder: "",
           lockedAction: null,
           status: "In Warehouse",
-          purchasedAt: new Date().toISOString()
+          purchasedAt,
+          withdrawDeadline
         },
         0
       )
+    );
+
+    pushNotification(
+      `⏰ "${titleText}" ကို ဝယ်ပြီးပါပြီ။ ၁ နာရီအတွင်း Warehouse မှာ ထုတ်ယူမည်မနှိပ်ပါက BMK ရုံးသို့ ပို့ပြီး ထိန်းသိမ်းခ 0.1% (${formatMMK(storageFeePreview)}) ဖြတ်တောက်ပါမည်။`
     );
 
     if (activePostThreadId === post.id) activePostThreadId = null;
     saveState();
     modal.classList.add("hidden");
     render();
-    alert("ငွေရှင်းပြီးပါပြီ။ App Escrow က ယာယီထိန်းသိမ်းထားပြီး Delivery Services မှာ အပ်နှံမှုဆက်လုပ်နိုင်ပါပြီ။");
+    alert("ငွေရှင်းပြီးပါပြီ။ ၁ နာရီအတွင်း Warehouse မှာ ထုတ်ယူမည်နှိပ်မှ ဝယ်သူဆီ တိုက်ရိုက်ပို့မည်ဖြစ်သည်။");
   };
 }
 
@@ -1083,23 +1186,18 @@ function openSellerHandoverModal(orderId) {
   document.getElementById("modalBody").innerHTML = `
     <div class="checkout-summary">
       <div class="checkout-row"><span class="muted">ပစ္စည်း</span><strong>${escapeHtml(ord.title)}</strong></div>
-      <div class="checkout-row"><span class="muted">သတိပြုရန်</span><span>လိမ်အပ်၍မရပါ — Waybill နှင့် ပြေစာလိုအပ်သည်</span></div>
+      <div class="checkout-row"><span class="muted">ပို့ဆောင်မည့်နေရာ</span><strong>${escapeHtml(ord.deliveryRoute || "BMK Office")}</strong></div>
     </div>
-    <label class="muted">Delivery ကုမ္ပဏီ ရွေးပါ</label>
     <select id="handoverCourier" class="input">
       <option value="Exp Delivery">Exp Delivery</option>
       <option value="KEX Express">KEX Express</option>
       <option value="Flash Express">Flash Express</option>
       <option value="Royal Express">Royal Express</option>
     </select>
-    <label class="muted">Tracking / Waybill နံပါတ် (Delivery ဆိုင်မှပေးသောကုဒ်)</label>
-    <input id="handoverTracking" class="input" placeholder="ဥပမာ: EXP-2026-99481" />
-    <label class="muted">ပြေစာဓာတ်ပုံ Link / Proof URL (အပ်နှံထားကြောင်း သက်သေ)</label>
-    <input id="handoverProof" class="input" placeholder="https://... (Receipt photo URL)" />
+    <input id="handoverTracking" class="input" placeholder="Tracking / Waybill နံပါတ် (အနည်းဆုံး ၆ လုံး)" />
+    <input id="handoverProof" class="input" placeholder="ပြေစာဓာတ်ပုံ Link / Proof URL" />
     <div id="handoverErr" class="error-text hidden"></div>
-    <button type="button" id="submitHandoverBtn" class="btn btn-accent" style="width:100%">
-      အပ်နှံပြီးကြောင်း တင်မည် (Wait Delivery Verify)
-    </button>
+    <button type="button" id="submitHandoverBtn" class="btn btn-accent" style="width:100%">အပ်နှံပြီးကြောင်း တင်မည်</button>
   `;
   modal.classList.remove("hidden");
 
@@ -1110,7 +1208,7 @@ function openSellerHandoverModal(orderId) {
     const errEl = document.getElementById("handoverErr");
 
     if (!tracking || tracking.length < 6 || !proof) {
-      errEl.textContent = "Waybill နံပါတ် (အနည်းဆုံး ၆ လုံး) နှင့် ပြေစာဓာတ်ပုံ Proof နှစ်ခုလုံး ထည့်ပေးရပါမယ်။";
+      errEl.textContent = "Waybill နံပါတ် (အနည်းဆုံး ၆ လုံး) နှင့် ပြေစာဓာတ်ပုံ Proof နှစ်ခုလုံး ထည့်ပေးပါ။";
       errEl.classList.remove("hidden");
       return;
     }
@@ -1120,7 +1218,7 @@ function openSellerHandoverModal(orderId) {
     ord.handoverProofUrl = proof;
     ord.handoverAt = new Date().toISOString();
     ord.status = "Pending Courier Verification";
-    ord.officialNote = `ရောင်းသူက ${courier} (${tracking}) သို့ အပ်နှံပြီးကြောင်း တင်ထားသည်။ Delivery စနစ်က အတည်ပြုပေးရန် စောင့်နေသည်။`;
+    ord.officialNote = `ရောင်းသူက ${courier} (${tracking}) သို့ အပ်ပြီးပါပြီ (${ord.deliveryRoute || "BMK Office"})။`;
     saveState();
     modal.classList.add("hidden");
     render();
@@ -1134,12 +1232,14 @@ function openResellModal(itemId) {
 
   const modal = document.getElementById("utilityModal");
   modal.querySelector(".modal-card").classList.remove("lightbox-card");
-  document.getElementById("modalTitle").textContent = "အရောင်း Post အဖြစ် တင်ရန်";
+  document.getElementById("modalTitle").textContent = "အရောင်း Post အဖြစ် ပြန်တင်ရန်";
   document.getElementById("modalBody").innerHTML = `
     <div class="checkout-summary">
-      <div class="checkout-row"><span class="muted">ပစ္စည်း</span><strong>${escapeHtml(item.title)}</strong></div>
       <div class="checkout-row"><span class="muted">ဝယ်ရင်းဈေး</span><span>${formatMMK(item.price)}</span></div>
+      <div class="checkout-row"><span class="muted">ရောင်းသူ ဝန်ဆောင်ခ</span><span>0.1%</span></div>
     </div>
+    <label class="muted">Caption (စိတ်ကြိုက်ပြင်နိုင်သည်)</label>
+    <textarea id="resellCaptionInput" class="input" rows="3" placeholder="Caption ရေးပါ...">${escapeHtml(item.title)}</textarea>
     <label class="muted">ရောင်းမည့် ဈေးနှုန်း (MMK)</label>
     <input id="resellPriceInput" type="number" class="input" value="${item.price}" min="1000" step="500" />
     <label class="muted">ရောင်းချမည့် အုပ်စု</label>
@@ -1153,9 +1253,15 @@ function openResellModal(itemId) {
   modal.classList.remove("hidden");
 
   document.getElementById("confirmResellBtn").onclick = () => {
+    const customCaption = document.getElementById("resellCaptionInput").value.trim();
     const price = Number(document.getElementById("resellPriceInput").value || 0);
     const audience = document.getElementById("resellAudienceSelect").value;
     const errEl = document.getElementById("resellErr");
+    if (!customCaption) {
+      errEl.textContent = "Caption ထည့်ပေးပါ။";
+      errEl.classList.remove("hidden");
+      return;
+    }
     if (!price || price <= 0) {
       errEl.textContent = "မှန်ကန်သော ရောင်းဈေး ထည့်ပေးပါ။";
       errEl.classList.remove("hidden");
@@ -1175,8 +1281,8 @@ function openResellModal(itemId) {
       audience,
       city: item.city || "Yangon",
       category: item.category || "General",
-      captionMy: item.title,
-      captionEn: item.title,
+      captionMy: customCaption,
+      captionEn: customCaption,
       price,
       mediaUrl: item.mediaUrl || "",
       mediaEmoji: item.emoji || "📦",
@@ -1208,7 +1314,7 @@ function openSingleAuctionModal(itemId) {
       <div class="checkout-row"><span class="muted">ဝယ်ရင်းဈေး</span><span>${formatMMK(item.price)}</span></div>
       <div class="checkout-total"><span>ခွင့်ပြု လေလံဈေး</span><span>${formatMMK(minPrice)} – ${formatMMK(maxPrice)}</span></div>
     </div>
-    <input id="auctionStartInput" type="number" class="input" value="${minPrice}" placeholder="လေလံစတင်ဈေး (MMK)" />
+    <input id="auctionStartInput" type="number" class="input" value="${minPrice}" />
     <div id="auctionErr" class="error-text hidden"></div>
     <button type="button" id="confirmAuctionBtn" class="btn btn-primary" style="width:100%">လေလံစာမျက်နှာသို့ တင်မည်</button>
   `;
@@ -1218,7 +1324,7 @@ function openSingleAuctionModal(itemId) {
     const startPrice = Number(document.getElementById("auctionStartInput").value || 0);
     const errEl = document.getElementById("auctionErr");
     if (startPrice < minPrice || startPrice > maxPrice) {
-      errEl.textContent = `လေလံဈေးသည် ဝယ်ရင်းဈေး၏ 20% (${formatMMK(minPrice)}) နှင့် 50% (${formatMMK(maxPrice)}) ကြားသာ ဖြစ်ရမည်။`;
+      errEl.textContent = `လေလံဈေးသည် ${formatMMK(minPrice)} နှင့် ${formatMMK(maxPrice)} ကြားသာ ဖြစ်ရမည်။`;
       errEl.classList.remove("hidden");
       return;
     }
@@ -1328,7 +1434,7 @@ function openComplaintModal(orderId) {
       <div class="checkout-row"><span class="muted">ပစ္စည်း</span><strong>${escapeHtml(ord.title)}</strong></div>
       <div class="checkout-row"><span class="muted">Escrow ပမာဏ</span><span>${formatMMK(ord.price)}</span></div>
     </div>
-    <textarea id="complaintReasonInput" class="input" rows="3" placeholder="Post အချက်အလက်နဲ့ လက်တွေ့မကိုက်ညီတဲ့ အကြောင်းရင်းကို ရေးပါ..."></textarea>
+    <textarea id="complaintReasonInput" class="input" rows="3" placeholder="Complain အကြောင်းရင်းကို ရေးပါ..."></textarea>
     <div id="complaintErr" class="error-text hidden"></div>
     <button type="button" id="submitComplaintBtn" class="btn btn-primary" style="width:100%">Official ရုံးသို့ တင်မည်</button>
   `;
@@ -1345,7 +1451,7 @@ function openComplaintModal(orderId) {
     ord.status = "Dispute Review";
     ord.autoReleaseAt = null;
     ord.complaintReason = reason;
-    ord.officialNote = "BMK Official Office က စစ်ဆေးနေပါသည်။ Auto-release ရပ်ဆိုင်းထားသည်။";
+    ord.officialNote = "BMK Official Office က စစ်ဆေးနေပါသည်။";
     saveState();
     modal.classList.add("hidden");
     render();
@@ -1364,7 +1470,7 @@ function openMoveFolderModal(itemId) {
     <div class="chips" style="margin-bottom:10px">
       ${["", "Personal", "Resell", "Gift"].map((f) => `<button type="button" class="chip" data-pick-folder="${f}">${f || "Auto Category"}</button>`).join("")}
     </div>
-    <input id="customFolderInput" class="input" value="${escapeHtml(current.folder)}" placeholder="Folder name (ဗလာထားရင် Auto Category)..." />
+    <input id="customFolderInput" class="input" value="${escapeHtml(current.folder)}" placeholder="Folder name..." />
     <button type="button" id="saveFolderBtn" class="btn btn-accent" style="width:100%">Save Folder</button>
   `;
   modal.classList.remove("hidden");
@@ -1445,7 +1551,29 @@ function bindScreenEvents() {
       if (idx < 0) return;
       const item = normalizeWarehouseItem(state.warehouse[idx], idx);
       if (item.lockedAction && item.lockedAction !== "withdraw") return;
-      state.warehouse[idx] = { ...item, lockedAction: "withdraw", status: "Withdrawn" };
+
+      const within1Hour = Date.now() < new Date(item.withdrawDeadline).getTime();
+      const ord = state.escrowOrders.find((o) => o.id === item.orderId);
+
+      if (within1Hour && item.status === "In Warehouse") {
+        item.lockedAction = "withdraw";
+        item.status = "Withdrawn (Direct to Buyer)";
+        if (ord) {
+          ord.deliveryRoute = "Direct to Buyer";
+          ord.officialNote = "၁ နာရီအတွင်း ထုတ်ယူမည်နှိပ်သဖြင့် Delivery က ဝယ်သူထံ တိုက်ရိုက်ပို့မည်။";
+        }
+        alert("၁ နာရီအတွင်း ထုတ်ယူမည် နှိပ်ပြီးပါပြီ။ Delivery က ဝယ်သူထံ တိုက်ရိုက်ပို့ပေးပါမည်။");
+      } else {
+        item.lockedAction = "withdraw";
+        item.status = "Shipping from BMK Office";
+        if (ord) {
+          ord.deliveryRoute = "BMK Office -> Buyer";
+          ord.officialNote = "BMK ရုံးက Delivery အပ်ပြီး ဝယ်သူထံ ပို့ပေးနေပါသည်။";
+        }
+        alert("BMK ရုံးမှ Delivery အပ်ပြီး ဝယ်သူထံ ပို့ပေးပါမည်။");
+      }
+
+      state.warehouse[idx] = item;
       saveState();
       render();
     });
@@ -1501,6 +1629,17 @@ function bindScreenEvents() {
 
   document.querySelectorAll("[data-seller-handover]").forEach((btn) => {
     btn.addEventListener("click", () => openSellerHandoverModal(btn.dataset.sellerHandover));
+  });
+
+  document.querySelectorAll("[data-bmk-confirm]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const ord = state.escrowOrders.find((x) => x.id === btn.dataset.bmkConfirm);
+      if (!ord || ord.status !== "Pending Courier Verification") return;
+      if (releaseEscrowToSeller(ord, "BMK က အတည်ပြုလိုက်သဖြင့် ရောင်းသူထံ ငွေရောက်ရှိပြီးပါပြီ။")) {
+        saveState();
+        render();
+      }
+    });
   });
 
   document.querySelectorAll("[data-escrow-confirm]").forEach((btn) => {
@@ -1848,6 +1987,7 @@ function openUtilityModal(type) {
         <div class="stat-box"><span class="muted">Escrow</span><strong>${formatMMK(state.escrowMMK)}</strong></div>
         <div class="stat-box"><span class="muted">Seller Wallet</span><strong>${formatMMK(state.sellerWalletMMK)}</strong></div>
       </div>
+      <div class="muted" style="margin-bottom:12px">BMK 0.1% Fee Collected: <strong>${formatMMK(state.bmkPlatformFeeMMK)}</strong></div>
       <button type="button" id="topupBtn" class="btn btn-primary" style="width:100%">Top up +10,000 MMK</button>
     `;
     document.getElementById("topupBtn").onclick = () => {
@@ -1861,7 +2001,10 @@ function openUtilityModal(type) {
     (state.notifications || []).forEach((n) => (n.unread = false));
     saveState();
     applyShellPrefs();
-    body.innerHTML = (state.notifications || []).map((n) => `<div class="chat-bubble">${escapeHtml(n.text)}</div>`).join("") || `<div class="muted">Notification မရှိပါ။</div>`;
+    body.innerHTML =
+      (state.notifications || [])
+        .map((n) => `<div class="chat-bubble">${escapeHtml(n.text)}</div>`)
+        .join("") || `<div class="muted">Notification မရှိပါ။</div>`;
   } else if (type === "settings") {
     title.textContent = "Settings";
     body.innerHTML = `
@@ -1887,6 +2030,7 @@ function openUtilityModal(type) {
 }
 
 setInterval(() => {
+  applyExpiredStorageFees(true);
   processAutoReleases(true);
   document.querySelectorAll("[data-countdown-id]").forEach((el) => {
     const ord = state.escrowOrders.find((x) => x.id === el.dataset.countdownId);
