@@ -15,7 +15,22 @@ const BMK_DATA = {
       mediaEmoji: "☕",
       reactions: { like: 18, love: 9, haha: 1, angry: 0 },
       comments: [
-        { author: "Ko Zaw", text: "တစ်ထုပ် ဘယ်လောက်လဲ ညီမ?" }
+        {
+          id: "c1",
+          author: "Ko Zaw",
+          time: "1h",
+          text: "တစ်ထုပ် ဘယ်လောက်လဲ ညီမ?",
+          reactions: { like: 2, love: 0, haha: 0, angry: 0 },
+          replies: [
+            {
+              id: "r1",
+              author: "Aye Chan Moe",
+              time: "45m",
+              text: "22,000 MMK ပါ အစ်ကို။",
+              reactions: { like: 1, love: 1, haha: 0, angry: 0 }
+            }
+          ]
+        }
       ],
       shares: 4
     },
@@ -35,7 +50,14 @@ const BMK_DATA = {
       mediaEmoji: "👟",
       reactions: { like: 31, love: 7, haha: 4, angry: 0 },
       comments: [
-        { author: "May Thida", text: "Size 39 ရှိသေးလား?" }
+        {
+          id: "c2",
+          author: "May Thida",
+          time: "2h",
+          text: "Size 39 ရှိသေးလား?",
+          reactions: { like: 1, love: 0, haha: 0, angry: 0 },
+          replies: []
+        }
       ],
       shares: 11
     },
