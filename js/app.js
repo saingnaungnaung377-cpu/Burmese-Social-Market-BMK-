@@ -1,37 +1,20 @@
 const SESSION_KEY = "bmk_session_v1";
-const STATE_KEY = "bmk_state_v4";
+const STATE_KEY = "bmk_state_v5";
+const MAX_VIDEO_SECONDS = 180; // 3 minutes strict limit
 
 const session = JSON.parse(localStorage.getItem(SESSION_KEY) || "null");
 if (!session) {
   window.location.replace("index.html");
 }
 
+const DEFAULT_AVATAR =
+  "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=240&q=80";
+
 const REACTIONS = {
   like: { icon: "👍", labelMy: "Like", labelEn: "Like" },
   love: { icon: "❤️", labelMy: "Love", labelEn: "Love" },
   haha: { icon: "😂", labelMy: "Haha", labelEn: "Haha" },
   angry: { icon: "😡", labelMy: "Angry", labelEn: "Angry" }
-};
-
-const SELLER_PROFILES = {
-  "Aye Chan Moe": {
-    bio: "ရှမ်းပြည်နယ်နဲ့ ရန်ကုန်ကြား လတ်ဆတ်တဲ့ စားသောက်ကုန်နဲ့ ကော်ဖီရောင်းချသူ။",
-    city: "Yangon",
-    rating: "4.9 ★",
-    joined: "2024"
-  },
-  "Ko Zaw Htet": {
-    bio: "ဖိနပ်နဲ့ အားကစားပစ္စည်း review & sale account။",
-    city: "Yangon",
-    rating: "4.8 ★",
-    joined: "2024"
-  },
-  "Mandalay Craft": {
-    bio: "မန္တလေး ကျွန်းသားပရိဘောဂ လက်မှုလုပ်ငန်း။",
-    city: "Mandalay",
-    rating: "4.9 ★",
-    joined: "2023"
-  }
 };
 
 function cloneData(obj) {
@@ -42,11 +25,12 @@ const defaultState = {
   lang: "my",
   dark: false,
   tab: "home",
-  filterType: "all", // all | photo | video
+  filterType: "all",
   search: "",
   availableMMK: 500000,
   reservedMMK: 0,
   bankPin: "123456",
+  sellers: cloneData(BMK_DATA.sellers || {}),
   posts: cloneData(BMK_DATA.posts),
   userReactions: {},
   commentReactions: {},
@@ -70,7 +54,8 @@ function loadState() {
 
 let state = loadState();
 let openReactionPostId = null;
-let activePostThreadId = null; // FB-style inline post + comment thread
+let activeSellerAccount = null; // Dedicated seller account page (replaces newsfeed)
+let activePostThreadId = null;
 let activeReplyCommentId = null;
 let lastScrollY = window.scrollY;
 let searchBarVisible = true;
@@ -89,6 +74,18 @@ function escapeHtml(text) {
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
+}
+
+function getSellerInfo(name) {
+  return (
+    state.sellers[name] || {
+      avatarUrl: DEFAULT_AVATAR,
+      bio: "BMK Marketplace seller account.",
+      city: "Myanmar",
+      rating: "4.7 ★",
+      joined: "2025"
+    }
+  );
 }
 
 function countCommentsAndReplies(post) {
@@ -110,7 +107,11 @@ function applyShellPrefs() {
   });
 
   const titles = {
-    home: state.lang === "my" ? "BMK · ပင်မစာမျက်နှာ" : "BMK · Feed",
+    home: activeSellerAccount
+      ? `${activeSellerAccount} · Account`
+      : state.lang === "my"
+        ? "BMK · ပင်မစာမျက်နှာ"
+        : "BMK · Feed",
     warehouse: state.lang === "my" ? "သိုလှောင်ရုံ" : "Warehouse",
     auction: state.lang === "my" ? "လေလံဈေးကွက်" : "Auction",
     chat: state.lang === "my" ? "စကားပြောရန်" : "Chat",
@@ -124,23 +125,68 @@ function getTotalReactions(post) {
   return (r.like || 0) + (r.love || 0) + (r.haha || 0) + (r.angry || 0);
 }
 
-function renderPostCard(p, withInlineComments = false) {
+function renderPostCard(p, options = {}) {
+  const { withInlineComments = false, showAuthorLink = true } = options;
   const myReaction = state.userReactions[p.id];
   const activeMeta = myReaction ? REACTIONS[myReaction] : REACTIONS.like;
   const isSaved = state.savedIds.includes(p.id);
   const totalReact = getTotalReactions(p);
   const totalComments = countCommentsAndReplies(p);
+  const sellerInfo = getSellerInfo(p.seller);
 
   const mediaHtml =
     p.type === "video"
-      ? `<video class="fb-media" src="${p.mediaUrl}" poster="${p.posterUrl || ""}" controls playsinline preload="metadata"></video>`
-      : `<img class="fb-media clickable-photo" src="${p.mediaUrl}" data-photo-url="${escapeHtml(p.mediaUrl)}" data-photo-name="bmk-${p.id}.jpg" alt="${escapeHtml(p.category)}" loading="lazy" />`;
+      ? `
+        <video
+          class="fb-media"
+          src="${escapeHtml(p.mediaUrl)}"
+          poster="${escapeHtml(p.posterUrl || "")}"
+          controls
+          controlsList="nodownload noplaybackrate"
+          disablePictureInPicture
+          playsinline
+          preload="metadata"
+          oncontextmenu="return false;"
+        ></video>
+      `
+      : `
+        <img
+          class="fb-media clickable-photo"
+          src="${escapeHtml(p.mediaUrl)}"
+          data-photo-url="${escapeHtml(p.mediaUrl)}"
+          data-photo-name="bmk-${escapeHtml(p.id)}.jpg"
+          alt="${escapeHtml(p.category)}"
+          loading="lazy"
+        />
+      `;
+
+  const videoLinkBarHtml =
+    p.type === "video"
+      ? `
+        <div class="video-link-bar">
+          <span class="muted">🎥 Video Link Only (No direct download)</span>
+          <button type="button" class="mini-react-btn" data-copy-video-link="${escapeHtml(p.mediaUrl)}">🔗 Copy Link</button>
+        </div>
+      `
+      : "";
+
+  const authorInner = `
+    <img class="avatar-img" src="${escapeHtml(sellerInfo.avatarUrl)}" alt="${escapeHtml(p.seller)}" />
+    <div>
+      <strong>${escapeHtml(p.seller)}</strong>
+      <div class="muted">${escapeHtml(p.time)} · ${escapeHtml(p.city)} · ${escapeHtml(p.privacy)}</div>
+    </div>
+  `;
+
+  const authorHeadHtml = showAuthorLink
+    ? `<button type="button" class="fb-author-wrap" data-open-seller="${escapeHtml(p.seller)}">${authorInner}</button>`
+    : `<div class="fb-author-wrap" style="cursor:default">${authorInner}</div>`;
 
   const commentSectionHtml = withInlineComments
     ? `
       <div class="comment-section" id="inlineCommentSection">
         <div style="display:flex;gap:8px;margin-bottom:12px">
-          <input id="commentInput" class="input" placeholder="Comment ရေးရန်..." />
+          <input id="commentInput" class="input" style="margin-bottom:0" placeholder="Comment ရေးရန်..." />
           <button type="button" id="addCommentBtn" class="btn btn-accent">Post</button>
         </div>
         <div id="commentList">
@@ -170,7 +216,7 @@ function renderPostCard(p, withInlineComments = false) {
 
             const replyBoxHtml = activeReplyCommentId === c.id ? `
               <div style="display:flex;gap:6px;margin-top:8px">
-                <input id="replyInput-${c.id}" class="input" placeholder="Reply ရေးရန်..." />
+                <input id="replyInput-${c.id}" class="input" style="margin-bottom:0" placeholder="Reply ရေးရန်..." />
                 <button type="button" class="btn btn-accent" data-send-reply="${c.id}">Reply</button>
               </div>
             ` : "";
@@ -194,7 +240,7 @@ function renderPostCard(p, withInlineComments = false) {
                 ${replyBoxHtml}
               </div>
             `;
-          }).join("") || `<p class="muted">Comment မရှိသေးပါ။ ပထမဆုံး comment ရေးကြည့်ပါ။</p>`}
+          }).join("") || `<p class="muted">Comment မရှိသေးပါ။</p>`}
         </div>
       </div>
     `
@@ -203,13 +249,7 @@ function renderPostCard(p, withInlineComments = false) {
   return `
     <article class="card fb-post" data-post-id="${p.id}">
       <div class="fb-post-head">
-        <button type="button" class="fb-author-wrap" data-open-seller="${escapeHtml(p.seller)}">
-          <div class="avatar">${escapeHtml(p.seller.slice(0, 2).toUpperCase())}</div>
-          <div>
-            <strong>${escapeHtml(p.seller)}</strong>
-            <div class="muted">${escapeHtml(p.time)} · ${escapeHtml(p.city)} · ${escapeHtml(p.privacy)}</div>
-          </div>
-        </button>
+        ${authorHeadHtml}
         <span class="type-pill">${p.type === "video" ? "🎥 Video" : "🖼️ Photo"}</span>
       </div>
 
@@ -221,6 +261,7 @@ function renderPostCard(p, withInlineComments = false) {
       </div>
 
       <div class="fb-media-wrap">${mediaHtml}</div>
+      ${videoLinkBarHtml}
 
       <div class="fb-stats">
         <span>👍 ${p.reactions.like} · ❤️ ${p.reactions.love} · 😂 ${p.reactions.haha} · 😡 ${p.reactions.angry} (${totalReact})</span>
@@ -249,16 +290,50 @@ function renderPostCard(p, withInlineComments = false) {
   `;
 }
 
+function renderSellerAccountPage(sellerName) {
+  const info = getSellerInfo(sellerName);
+  const sellerPosts = state.posts.filter((p) => p.seller === sellerName);
+  const isFollowed = state.followedSellers.includes(sellerName);
+
+  return `
+    <div class="thread-topbar">
+      <button type="button" id="backToFeedFromAccountBtn" class="btn btn-outline">← Newsfeed သို့ ပြန်ရန်</button>
+      <span class="muted">Account Profile</span>
+    </div>
+
+    <div class="card">
+      <div class="fb-author-wrap" style="cursor:default;margin-bottom:10px">
+        <img class="avatar-img lg" src="${escapeHtml(info.avatarUrl)}" alt="${escapeHtml(sellerName)}" />
+        <div>
+          <h3 style="margin:0">${escapeHtml(sellerName)}</h3>
+          <div class="muted">${escapeHtml(info.city)} · ${escapeHtml(info.rating)} · Joined ${escapeHtml(info.joined)}</div>
+          <div class="muted">${sellerPosts.length} Posts</div>
+        </div>
+      </div>
+      <p style="font-size:13px;margin:0 0 12px">${escapeHtml(info.bio)}</p>
+      <button type="button" id="followSellerBtn" class="btn ${isFollowed ? "btn-outline" : "btn-accent"}">
+        ${isFollowed ? "Following ✓" : "+ Follow"}
+      </button>
+    </div>
+
+    ${sellerPosts.map((p) => renderPostCard(p, { showAuthorLink: false })).join("") || `<div class="card muted">ဒီအကောင့်မှာ Post မရှိသေးပါ။</div>`}
+  `;
+}
+
 function renderHome() {
+  if (activeSellerAccount) {
+    return renderSellerAccountPage(activeSellerAccount);
+  }
+
   if (activePostThreadId) {
     const post = state.posts.find((p) => p.id === activePostThreadId);
     if (post) {
       return `
         <div class="thread-topbar">
-          <button type="button" id="backToFeedBtn" class="btn btn-outline">← Feed သို့ ပြန်ရန်</button>
+          <button type="button" id="backToFeedBtn" class="btn btn-outline">← Newsfeed သို့ ပြန်ရန်</button>
           <span class="muted">Post & Comments</span>
         </div>
-        ${renderPostCard(post, true)}
+        ${renderPostCard(post, { withInlineComments: true, showAuthorLink: true })}
       `;
     }
     activePostThreadId = null;
@@ -283,38 +358,41 @@ function renderHome() {
     { key: "video", label: state.lang === "my" ? "ဗီဒီယို (Video)" : "Video" }
   ];
 
+  const myInfo = getSellerInfo(session.name);
+
   return `
     <div id="searchSticky" class="search-sticky ${searchBarVisible ? "" : "search-hidden"}">
       <input
         id="searchInput"
         class="search-box"
-        placeholder="${state.lang === "my" ? "စိတ်ကြိုက်ရှာရန် (ပစ္စည်း၊ ရောင်းသူ၊ မြို့၊ အမျိုးအစား)..." : "Search anything (item, seller, city, category)..."}"
+        placeholder="${state.lang === "my" ? "စိတ်ကြိုက်ရှာရန် (ပစ္စည်း၊ ရောင်းသူ၊ မြို့၊ အမျိုးအစား)..." : "Search anything..."}"
         value="${escapeHtml(state.search)}"
       />
     </div>
+
+    <div class="card create-post-trigger">
+      <img class="avatar-img" src="${escapeHtml(myInfo.avatarUrl)}" alt="Me" />
+      <button type="button" id="openCreatePostBtn" class="create-post-btn">
+        ${state.lang === "my" ? "ပုံ သို့မဟုတ် ဗီဒီယို (၃ မိနစ်အောက်) တင်ရန်..." : "Post photo or video (max 3 mins)..."}
+      </button>
+    </div>
+
     <div class="chips">
       ${filters.map((f) => `<button type="button" class="chip ${state.filterType === f.key ? "active" : ""}" data-ftype="${f.key}">${f.label}</button>`).join("")}
     </div>
-    ${filtered.map((p) => renderPostCard(p, false)).join("") || `<div class="card muted">ရှာဖွေမှုနဲ့ ကိုက်ညီတဲ့ Post မတွေ့ပါ။</div>`}
+
+    ${filtered.map((p) => renderPostCard(p, { withInlineComments: false, showAuthorLink: true })).join("") || `<div class="card muted">ရှာဖွေမှုနဲ့ ကိုက်ညီတဲ့ Post မတွေ့ပါ။</div>`}
   `;
 }
 
 function renderWarehouse() {
   if (!state.warehouse.length) {
-    return `
-      <div class="card">
-        <h3>${state.lang === "my" ? "သိုလှောင်ရုံ" : "Warehouse"}</h3>
-        <p class="muted">${state.lang === "my" ? "ပင်မစာမျက်နှာမှာ ဝယ်ပြီးရင် ဒီမှာ ပေါ်လာမယ်။" : "Nothing yet — buy something on Home and it appears here."}</p>
-      </div>
-    `;
+    return `<div class="card"><h3>${state.lang === "my" ? "သိုလှောင်ရုံ" : "Warehouse"}</h3><p class="muted">ပင်မစာမျက်နှာမှာ ဝယ်ပြီးရင် ဒီမှာ ပေါ်လာမယ်။</p></div>`;
   }
   return state.warehouse.map((item) => `
     <div class="card card-row">
       <div class="thumb">${escapeHtml(item.emoji)}</div>
-      <div style="flex:1">
-        <strong>${escapeHtml(item.title)}</strong>
-        <div class="muted">${formatMMK(item.price)}</div>
-      </div>
+      <div style="flex:1"><strong>${escapeHtml(item.title)}</strong><div class="muted">${formatMMK(item.price)}</div></div>
     </div>
   `).join("");
 }
@@ -323,20 +401,14 @@ function renderAuction() {
   const a = state.auction;
   return `
     <div class="card wallet-banner">
-      <div class="stat-box">
-        <span class="muted">Available</span>
-        <strong>${formatMMK(state.availableMMK)}</strong>
-      </div>
-      <div class="stat-box">
-        <span class="muted">Reserved</span>
-        <strong>${formatMMK(state.reservedMMK)}</strong>
-      </div>
+      <div class="stat-box"><span class="muted">Available</span><strong>${formatMMK(state.availableMMK)}</strong></div>
+      <div class="stat-box"><span class="muted">Reserved</span><strong>${formatMMK(state.reservedMMK)}</strong></div>
     </div>
     <div class="card">
       <strong>${escapeHtml(a.item)}</strong>
       <div class="muted">Seller: ${escapeHtml(a.seller)} · Highest: ${formatMMK(a.highestBid)}</div>
       <div style="margin-top:10px;display:flex;gap:8px">
-        <input id="bidInput" type="number" class="input" placeholder="Your bid (MMK)" min="${a.highestBid + 1000}" step="1000" />
+        <input id="bidInput" type="number" class="input" style="margin-bottom:0" placeholder="Your bid (MMK)" min="${a.highestBid + 1000}" step="1000" />
         <button type="button" id="bidBtn" class="btn btn-primary">Confirm Bid</button>
       </div>
     </div>
@@ -352,7 +424,7 @@ function renderChat() {
     <div class="card">
       ${state.chats.map((m) => `<div class="chat-bubble ${m.me ? "me" : ""}"><strong>${escapeHtml(m.sender)}:</strong> ${escapeHtml(m.text)}</div>`).join("")}
       <div style="display:flex;gap:8px;margin-top:10px">
-        <input id="chatInput" class="input" placeholder="Type a message..." />
+        <input id="chatInput" class="input" style="margin-bottom:0" placeholder="Type a message..." />
         <button type="button" id="sendChatBtn" class="btn btn-accent">Send</button>
       </div>
     </div>
@@ -361,10 +433,16 @@ function renderChat() {
 
 function renderAccount() {
   const savedPosts = state.posts.filter((p) => state.savedIds.includes(p.id));
+  const myInfo = getSellerInfo(session.name);
   return `
     <div class="card">
-      <strong>${escapeHtml(session.name || "Member")}</strong>
-      <div class="muted">${escapeHtml(session.contact || "Guest mode")}</div>
+      <div class="fb-author-wrap" style="cursor:default">
+        <img class="avatar-img lg" src="${escapeHtml(myInfo.avatarUrl)}" alt="Profile" />
+        <div>
+          <strong>${escapeHtml(session.name || "Member")}</strong>
+          <div class="muted">${escapeHtml(session.contact || "Guest mode")}</div>
+        </div>
+      </div>
       <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">
         <button type="button" class="btn btn-outline" data-open-modal="wallet">Wallet</button>
         <button type="button" class="btn btn-outline" data-open-modal="settings">Settings</button>
@@ -392,7 +470,98 @@ function render() {
   bindScreenEvents();
 }
 
-/* Lightbox: View photo alone + Save to phone */
+/* Probe video duration (seconds) before allowing post */
+function checkVideoDuration(url) {
+  return new Promise((resolve) => {
+    const v = document.createElement("video");
+    v.preload = "metadata";
+    v.src = url;
+    const timer = setTimeout(() => resolve({ ok: true, duration: 0 }), 5000);
+    v.onloadedmetadata = () => {
+      clearTimeout(timer);
+      const d = Number(v.duration || 0);
+      resolve({ ok: d <= MAX_VIDEO_SECONDS, duration: d });
+    };
+    v.onerror = () => {
+      clearTimeout(timer);
+      resolve({ ok: false, duration: 0, error: true });
+    };
+  });
+}
+
+function openCreatePostModal() {
+  const modal = document.getElementById("utilityModal");
+  modal.querySelector(".modal-card").classList.remove("lightbox-card");
+  document.getElementById("modalTitle").textContent = "Post အသစ်တင်ရန်";
+  document.getElementById("modalBody").innerHTML = `
+    <select id="newPostType" class="input">
+      <option value="photo">ပုံ (Photo)</option>
+      <option value="video">ဗီဒီယို (Video - Max 3 minutes)</option>
+    </select>
+    <input id="newPostCaption" class="input" placeholder="Caption / ပစ္စည်းအကြောင်းအရာ..." />
+    <input id="newPostPrice" type="number" class="input" placeholder="ဈေးနှုန်း (MMK)" value="15000" />
+    <input id="newPostCity" class="input" placeholder="မြို့ (ဥပမာ Yangon, Mandalay)" value="Yangon" />
+    <input id="newPostUrl" class="input" placeholder="Photo URL သို့မဟုတ် Video Link (.mp4)..." />
+    <div id="createPostError" class="error-text hidden"></div>
+    <button type="button" id="submitPostBtn" class="btn btn-primary" style="width:100%">တင်မည်</button>
+  `;
+  modal.classList.remove("hidden");
+
+  document.getElementById("submitPostBtn").onclick = async () => {
+    const type = document.getElementById("newPostType").value;
+    const caption = document.getElementById("newPostCaption").value.trim();
+    const price = Number(document.getElementById("newPostPrice").value || 0);
+    const city = document.getElementById("newPostCity").value.trim() || "Myanmar";
+    const url = document.getElementById("newPostUrl").value.trim();
+    const errEl = document.getElementById("createPostError");
+
+    if (!caption || !url) {
+      errEl.textContent = "Caption နဲ့ Media Link နှစ်ခုလုံး ထည့်ပေးပါ။";
+      errEl.classList.remove("hidden");
+      return;
+    }
+
+    let durationSec = 0;
+    if (type === "video") {
+      const check = await checkVideoDuration(url);
+      if (check.error) {
+        errEl.textContent = "Video link ကို စစ်ဆေးမရပါ။ မှန်ကန်သော video URL ထည့်ပါ။";
+        errEl.classList.remove("hidden");
+        return;
+      }
+      if (!check.ok) {
+        errEl.textContent = "၃ မိနစ် (၁၈၀ စက္ကန့်) ထက် ပိုရှည်သော Video ကို လုံးဝတင်ခွင့်မပြုပါ။";
+        errEl.classList.remove("hidden");
+        return;
+      }
+      durationSec = Math.round(check.duration);
+    }
+
+    const author = session.name || "Demo Member";
+    state.posts.unshift({
+      id: `p_${Date.now()}`,
+      type,
+      seller: author,
+      time: "Just now",
+      privacy: "Public",
+      city,
+      category: "General",
+      captionMy: caption,
+      captionEn: caption,
+      price,
+      durationSec,
+      mediaUrl: url,
+      mediaEmoji: type === "video" ? "🎥" : "🖼️",
+      reactions: { like: 0, love: 0, haha: 0, angry: 0 },
+      comments: [],
+      shares: 0
+    });
+    saveState();
+    modal.classList.add("hidden");
+    render();
+  };
+}
+
 function openPhotoLightbox(url, filename) {
   const modal = document.getElementById("utilityModal");
   const card = modal.querySelector(".modal-card");
@@ -425,54 +594,6 @@ function openPhotoLightbox(url, filename) {
   };
 }
 
-/* Seller Profile Modal */
-function openSellerProfileModal(sellerName) {
-  const profile = SELLER_PROFILES[sellerName] || {
-    bio: "BMK Marketplace seller account.",
-    city: "Myanmar",
-    rating: "4.7 ★",
-    joined: "2025"
-  };
-  const sellerPosts = state.posts.filter((p) => p.seller === sellerName);
-  const isFollowed = state.followedSellers.includes(sellerName);
-
-  const modal = document.getElementById("utilityModal");
-  modal.querySelector(".modal-card").classList.remove("lightbox-card");
-  document.getElementById("modalTitle").textContent = sellerName;
-  document.getElementById("modalBody").innerHTML = `
-    <div class="card" style="margin-bottom:12px">
-      <div class="fb-author-wrap" style="margin-bottom:8px">
-        <div class="avatar">${escapeHtml(sellerName.slice(0, 2).toUpperCase())}</div>
-        <div>
-          <strong>${escapeHtml(sellerName)}</strong>
-          <div class="muted">${escapeHtml(profile.city)} · ${escapeHtml(profile.rating)} · Joined ${escapeHtml(profile.joined)}</div>
-        </div>
-      </div>
-      <p style="font-size:13px;margin:0 0 10px">${escapeHtml(profile.bio)}</p>
-      <button type="button" id="followSellerBtn" class="btn ${isFollowed ? "btn-outline" : "btn-accent"}">
-        ${isFollowed ? "Following ✓" : "+ Follow"}
-      </button>
-    </div>
-    <strong>Posts by ${escapeHtml(sellerName)} (${sellerPosts.length})</strong>
-    ${sellerPosts.map((p) => `
-      <div class="chat-bubble" style="margin-top:8px">
-        <div>${escapeHtml(state.lang === "my" ? p.captionMy : p.captionEn)}</div>
-        <div class="price" style="margin-top:4px">${formatMMK(p.price)}</div>
-      </div>
-    `).join("") || `<p class="muted">Post မရှိသေးပါ။</p>`}
-  `;
-  modal.classList.remove("hidden");
-
-  document.getElementById("followSellerBtn").onclick = () => {
-    const idx = state.followedSellers.indexOf(sellerName);
-    if (idx >= 0) state.followedSellers.splice(idx, 1);
-    else state.followedSellers.push(sellerName);
-    saveState();
-    openSellerProfileModal(sellerName);
-  };
-}
-
-/* FB-Style Buy Confirmation Modal */
 function openBuyConfirmModal(postId) {
   const post = state.posts.find((p) => p.id === postId);
   if (!post) return;
@@ -480,73 +601,42 @@ function openBuyConfirmModal(postId) {
   const titleText = state.lang === "my" ? post.captionMy : post.captionEn;
   const modal = document.getElementById("utilityModal");
   modal.querySelector(".modal-card").classList.remove("lightbox-card");
-  document.getElementById("modalTitle").textContent = state.lang === "my" ? "ဝယ်ယူမှု အတည်ပြုရန်" : "Confirm Purchase";
+  document.getElementById("modalTitle").textContent = "ဝယ်ယူမှု အတည်ပြုရန်";
   document.getElementById("modalBody").innerHTML = `
     <div class="checkout-summary">
-      <div class="checkout-row">
-        <span class="muted">ပစ္စည်း</span>
-        <strong>${escapeHtml(titleText)}</strong>
-      </div>
-      <div class="checkout-row">
-        <span class="muted">ရောင်းသူ</span>
-        <span>${escapeHtml(post.seller)} (${escapeHtml(post.city)})</span>
-      </div>
-      <div class="checkout-row">
-        <span class="muted">လက်ကျန် (Available)</span>
-        <span>${formatMMK(state.availableMMK)}</span>
-      </div>
-      <div class="checkout-total">
-        <span>ပေးချေရမည့် ဈေးနှုန်း</span>
-        <span>${formatMMK(post.price)}</span>
-      </div>
+      <div class="checkout-row"><span class="muted">ပစ္စည်း</span><strong>${escapeHtml(titleText)}</strong></div>
+      <div class="checkout-row"><span class="muted">ရောင်းသူ</span><span>${escapeHtml(post.seller)} (${escapeHtml(post.city)})</span></div>
+      <div class="checkout-row"><span class="muted">လက်ကျန်</span><span>${formatMMK(state.availableMMK)}</span></div>
+      <div class="checkout-total"><span>ပေးချေရမည့် ဈေးနှုန်း</span><span>${formatMMK(post.price)}</span></div>
     </div>
-
-    <div style="margin-bottom:12px">
-      <label class="muted" for="bankPassInput" style="display:block;margin-bottom:6px">
-        ဘဏ်အကောင့် Password (Demo default: 123456)
-      </label>
-      <input id="bankPassInput" type="password" class="input" placeholder="Enter bank account password" autocomplete="off" />
-      <div id="buyErrorText" class="error-text hidden"></div>
-    </div>
-
-    <div style="display:flex;gap:8px">
+    <label class="muted" for="bankPassInput" style="display:block;margin-bottom:6px">ဘဏ်အကောင့် Password (Demo default: 123456)</label>
+    <input id="bankPassInput" type="password" class="input" placeholder="Enter bank account password" autocomplete="off" />
+    <div id="buyErrorText" class="error-text hidden"></div>
+    <div style="display:flex;gap:8px;margin-top:8px">
       <button type="button" id="cancelBuyBtn" class="btn btn-outline" style="flex:1">Cancel</button>
       <button type="button" id="confirmBuyBtn" class="btn btn-primary" style="flex:1">Confirm</button>
     </div>
   `;
   modal.classList.remove("hidden");
 
-  const closeModal = () => modal.classList.add("hidden");
-  document.getElementById("cancelBuyBtn").onclick = closeModal;
-
+  document.getElementById("cancelBuyBtn").onclick = () => modal.classList.add("hidden");
   document.getElementById("confirmBuyBtn").onclick = () => {
     const pass = document.getElementById("bankPassInput").value;
     const errEl = document.getElementById("buyErrorText");
-
-    if (!pass) {
-      errEl.textContent = "ဘဏ်အကောင့် password ထည့်ပေးပါ။";
-      errEl.classList.remove("hidden");
-      return;
-    }
     if (pass !== state.bankPin) {
       errEl.textContent = "ဘဏ်အကောင့် password မှားနေပါတယ်။";
       errEl.classList.remove("hidden");
       return;
     }
     if (state.availableMMK < post.price) {
-      errEl.textContent = "Demo balance မလုံလောက်ပါ။ Wallet မှာ Top up လုပ်ပါ။";
+      errEl.textContent = "Demo balance မလုံလောက်ပါ။";
       errEl.classList.remove("hidden");
       return;
     }
-
     state.availableMMK -= post.price;
-    state.warehouse.unshift({
-      title: titleText,
-      price: post.price,
-      emoji: post.mediaEmoji || "📦"
-    });
+    state.warehouse.unshift({ title: titleText, price: post.price, emoji: post.mediaEmoji || "📦" });
     saveState();
-    closeModal();
+    modal.classList.add("hidden");
     render();
     alert(`ဝယ်ယူမှု အောင်မြင်ပါပြီ! ${formatMMK(post.price)} ကို Warehouse ထဲ ထည့်လိုက်ပါပြီ။`);
   };
@@ -577,6 +667,28 @@ function toggleReplyReaction(reply, key) {
 }
 
 function bindScreenEvents() {
+  const openCreateBtn = document.getElementById("openCreatePostBtn");
+  if (openCreateBtn) openCreatePostBtn.addEventListener("click", openCreatePostModal);
+
+  const backSellerBtn = document.getElementById("backToFeedFromAccountBtn");
+  if (backSellerBtn) {
+    backSellerBtn.addEventListener("click", () => {
+      activeSellerAccount = null;
+      render();
+    });
+  }
+
+  const followBtn = document.getElementById("followSellerBtn");
+  if (followBtn && activeSellerAccount) {
+    followBtn.addEventListener("click", () => {
+      const idx = state.followedSellers.indexOf(activeSellerAccount);
+      if (idx >= 0) state.followedSellers.splice(idx, 1);
+      else state.followedSellers.push(activeSellerAccount);
+      saveState();
+      render();
+    });
+  }
+
   const backBtn = document.getElementById("backToFeedBtn");
   if (backBtn) {
     backBtn.addEventListener("click", () => {
@@ -608,12 +720,27 @@ function bindScreenEvents() {
     });
   });
 
-  document.querySelectorAll("[data-photo-url]").forEach((img) => {
-    img.addEventListener("click", () => openPhotoLightbox(img.dataset.photoUrl, img.dataset.photoName));
+  document.querySelectorAll("[data-open-seller]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      activeSellerAccount = btn.dataset.openSeller;
+      activePostThreadId = null;
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      render();
+    });
   });
 
-  document.querySelectorAll("[data-open-seller]").forEach((btn) => {
-    btn.addEventListener("click", () => openSellerProfileModal(btn.dataset.openSeller));
+  document.querySelectorAll("[data-copy-video-link]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const link = btn.dataset.copyVideoLink;
+      try {
+        await navigator.clipboard.writeText(link);
+      } catch {}
+      alert(`Video link copy လုပ်ပြီးပါပြီ:\n${link}`);
+    });
+  });
+
+  document.querySelectorAll("[data-photo-url]").forEach((img) => {
+    img.addEventListener("click", () => openPhotoLightbox(img.dataset.photoUrl, img.dataset.photoName));
   });
 
   document.querySelectorAll("[data-toggle-picker]").forEach((btn) => {
@@ -632,7 +759,6 @@ function bindScreenEvents() {
       const key = btn.dataset.reactKey;
       const post = state.posts.find((p) => p.id === pid);
       if (!post) return;
-
       const prevKey = state.userReactions[pid];
       if (prevKey && post.reactions[prevKey] > 0) post.reactions[prevKey] -= 1;
       if (prevKey === key) delete state.userReactions[pid];
@@ -650,12 +776,9 @@ function bindScreenEvents() {
     btn.addEventListener("click", () => {
       const pid = btn.dataset.commentPost;
       activePostThreadId = activePostThreadId === pid ? null : pid;
+      activeSellerAccount = null;
       activeReplyCommentId = null;
       render();
-      if (activePostThreadId) {
-        const el = document.getElementById("inlineCommentSection");
-        if (el) el.scrollIntoView({ behavior: "smooth", block: "nearest" });
-      }
     });
   });
 
@@ -742,9 +865,8 @@ function bindScreenEvents() {
       if (!post) return;
       post.shares += 1;
       saveState();
-      const shareUrl = `${window.location.origin}${window.location.pathname}#post-${post.id}`;
       try {
-        await navigator.clipboard.writeText(shareUrl);
+        await navigator.clipboard.writeText(`${window.location.origin}${window.location.pathname}#post-${post.id}`);
       } catch {}
       render();
       alert("Share link copy လုပ်ပြီးပါပြီ!");
@@ -779,8 +901,7 @@ function bindScreenEvents() {
         return;
       }
       const prevReserve = state.reservedMMK;
-      state.availableMMK += prevReserve;
-      state.availableMMK -= amount;
+      state.availableMMK = state.availableMMK + prevReserve - amount;
       state.reservedMMK = amount;
       state.auction.highestBid = amount;
       state.auction.bids.push({ user: session.name || "Me", amount });
@@ -819,33 +940,18 @@ function openUtilityModal(type) {
   if (type === "wallet") {
     title.textContent = "Demo Wallet (MMK)";
     body.innerHTML = `
-      <p class="muted">Demo wallet — virtual balance only. No real money.</p>
+      <p class="muted">Demo wallet — virtual balance only.</p>
       <div class="wallet-banner" style="margin-bottom:12px">
         <div class="stat-box"><span class="muted">Available</span><strong>${formatMMK(state.availableMMK)}</strong></div>
         <div class="stat-box"><span class="muted">Reserved</span><strong>${formatMMK(state.reservedMMK)}</strong></div>
       </div>
-      <button type="button" id="topupBtn" class="btn btn-primary" style="width:100%;margin-bottom:12px">Top up +10,000 MMK</button>
-      <div class="muted" style="margin-bottom:6px">Change Demo Bank Password</div>
-      <div style="display:flex;gap:8px">
-        <input id="newPinInput" type="password" class="input" placeholder="New password (min 4 chars)" />
-        <button type="button" id="savePinBtn" class="btn btn-accent">Save</button>
-      </div>
+      <button type="button" id="topupBtn" class="btn btn-primary" style="width:100%">Top up +10,000 MMK</button>
     `;
     document.getElementById("topupBtn").onclick = () => {
       state.availableMMK += 10000;
       saveState();
       openUtilityModal("wallet");
       render();
-    };
-    document.getElementById("savePinBtn").onclick = () => {
-      const pin = document.getElementById("newPinInput").value.trim();
-      if (pin.length < 4) {
-        alert("Password အနည်းဆုံး ၄ လုံး ထည့်ပါ။");
-        return;
-      }
-      state.bankPin = pin;
-      saveState();
-      alert("Demo bank password ပြောင်းပြီးပါပြီ။");
     };
   } else if (type === "notifications") {
     title.textContent = "Notifications";
@@ -874,28 +980,18 @@ function openUtilityModal(type) {
       render();
     };
   }
-
   modal.classList.remove("hidden");
 }
 
-// Scroll-aware search bar: hide on scroll down, reveal on slight scroll up
 window.addEventListener("scroll", () => {
-  if (state.tab !== "home" || activePostThreadId) return;
+  if (state.tab !== "home" || activePostThreadId || activeSellerAccount) return;
   const currentY = window.scrollY;
   const delta = currentY - lastScrollY;
   const sticky = document.getElementById("searchSticky");
-
-  if (currentY <= 24) {
-    searchBarVisible = true;
-  } else if (delta > 12) {
-    searchBarVisible = false;
-  } else if (delta < -8) {
-    searchBarVisible = true;
-  }
-
-  if (sticky) {
-    sticky.classList.toggle("search-hidden", !searchBarVisible);
-  }
+  if (currentY <= 24) searchBarVisible = true;
+  else if (delta > 12) searchBarVisible = false;
+  else if (delta < -8) searchBarVisible = true;
+  if (sticky) sticky.classList.toggle("search-hidden", !searchBarVisible);
   lastScrollY = currentY;
 }, { passive: true });
 
@@ -910,6 +1006,7 @@ document.querySelectorAll(".nav-item").forEach((btn) => {
   btn.addEventListener("click", () => {
     state.tab = btn.dataset.tab;
     activePostThreadId = null;
+    activeSellerAccount = null;
     openReactionPostId = null;
     searchBarVisible = true;
     saveState();
