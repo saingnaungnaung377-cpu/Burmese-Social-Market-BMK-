@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="my">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Burmese Social Market (BMK)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Myanmar:wght@400;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="css/auth.css" />
+</head>
+<body>
+  <main class="auth-wrapper">
+    <header class="brand-header">
+      <div class="brand-badge">BMK</div>
+      <h1 id="brandTitle">Burmese Social Market (BMK)</h1>
+      <p id="brandSubtitle">မြန်မာ ဈေးကွက် · Buy first · Auctions next · MMK</p>
+
+      <div class="lang-switch" role="group" aria-label="Language">
+        <button type="button" id="langMy" class="lang-btn active" data-lang="my">မြန်မာ</button>
+        <button type="button" id="langEn" class="lang-btn" data-lang="en">English</button>
+      </div>
+    </header>
+
+    <!-- LOGIN CARD (FB-style) -->
+    <section id="loginCard" class="card" aria-label="Login">
+      <form id="loginForm" novalidate>
+        <div class="field">
+          <label id="loginIdLabel" for="loginId">ဖုန်းနံပါတ် သို့မဟုတ် Gmail</label>
+          <input id="loginId" type="text" placeholder="09xxxxxxxxx or name@gmail.com" autocomplete="username" required />
+        </div>
+
+        <div class="field">
+          <label id="loginPassLabel" for="loginPass">စကားဝှက် (Password)</label>
+          <div class="password-row">
+            <input id="loginPass" type="password" placeholder="••••••••" autocomplete="current-password" required />
+            <button type="button" class="toggle-pass" data-target="loginPass" id="toggleLoginPass">ပြရန်</button>
+          </div>
+        </div>
+
+        <button type="submit" id="loginBtn" class="btn btn-primary">ဝင်ရောက်ရန်</button>
+
+        <div class="meta-links">
+          <button type="button" id="forgotHintBtn" class="link-btn">စကားဝှက် မေ့နေလား?</button>
+          <button type="button" id="guestBtn" class="link-btn">Guest အနေဖြင့် စမ်းကြည့်ရန်</button>
+        </div>
+
+        <hr class="divider" />
+
+        <button type="button" id="openSignupBtn" class="btn btn-secondary">အကောင့်အသစ်ဖွင့်ရန်</button>
+      </form>
+    </section>
+
+    <!-- CREATE ACCOUNT CARD -->
+    <section id="signupCard" class="card hidden" aria-label="Create Account">
+      <div class="card-top">
+        <h2 id="signupTitle">အကောင့်အသစ်ဖွင့်ရန်</h2>
+        <button type="button" id="backToLoginBtn" class="link-btn">← Login သို့</button>
+      </div>
+
+      <form id="signupForm" novalidate>
+        <div class="field">
+          <label id="signupNameLabel" for="signupName">အမည်</label>
+          <input id="signupName" type="text" placeholder="ဥပမာ - Mg Mg" required />
+        </div>
+
+        <div class="field">
+          <label id="signupContactLabel" for="signupContact">ဖုန်းနံပါတ် သို့မဟုတ် Gmail</label>
+          <input id="signupContact" type="text" placeholder="09xxxxxxxxx or name@gmail.com" required />
+        </div>
+
+        <div class="field">
+          <label id="signupOtpLabel" for="signupOtp">OTP ကုဒ် (Prototype: 1234)</label>
+          <div class="otp-row">
+            <input id="signupOtp" type="text" inputmode="numeric" maxlength="6" placeholder="1234" required />
+            <button type="button" id="sendOtpBtn" class="btn btn-outline">OTP ပို့မည်</button>
+          </div>
+          <small id="otpStatus" class="hint">စမ်းသပ်ရန် OTP: 1234</small>
+        </div>
+
+        <div class="field">
+          <label id="signupPassLabel" for="signupPass">စကားဝှက်အသစ် (Password)</label>
+          <div class="password-row">
+            <input id="signupPass" type="password" placeholder="အနည်းဆုံး ၆ လုံး" minlength="6" required />
+            <button type="button" class="toggle-pass" data-target="signupPass" id="toggleSignupPass">ပြရန်</button>
+          </div>
+        </div>
+
+        <button type="submit" id="createAccountBtn" class="btn btn-primary">အကောင့်ဖွင့်မည်</button>
+      </form>
+    </section>
+
+    <div id="feedbackBox" class="feedback hidden" role="status" aria-live="polite"></div>
+  </main>
+
+  <script src="js/auth.js"></script>
+</body>
+</html>
