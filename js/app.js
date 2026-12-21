@@ -1,9 +1,17 @@
 const SESSION_KEY = "bmk_session_v1";
-const STATE_KEY = "bmk_state_v11";
-const PREV_STATE_KEYS = ["bmk_state_v10", "bmk_state_v9", "bmk_state_v8", "bmk_state_v7", "bmk_state_v6", "bmk_state_v5"];
+const STATE_KEY = "bmk_state_v12";
+const PREV_STATE_KEYS = [
+  "bmk_state_v11",
+  "bmk_state_v10",
+  "bmk_state_v9",
+  "bmk_state_v8",
+  "bmk_state_v7",
+  "bmk_state_v6",
+  "bmk_state_v5"
+];
 const MAX_VIDEO_SECONDS = 180;
 const AUTO_RELEASE_MS = 3 * 60 * 60 * 1000;
-const WITHDRAW_WINDOW_MS = 60 * 60 * 1000; // 1 hour window to click Withdraw
+const WITHDRAW_WINDOW_MS = 60 * 60 * 1000; // 1 hour window
 const FEE_RATE = 0.001; // 0.1%
 
 const session = JSON.parse(localStorage.getItem(SESSION_KEY) || "null");
@@ -25,13 +33,21 @@ function cloneData(obj) {
   return JSON.parse(JSON.stringify(obj));
 }
 
-const baseData = typeof BMK_DATA !== "undefined" ? BMK_DATA : {
-  sellers: {},
-  posts: [],
-  auction: { item: "Demo Auction Item", seller: "BMK Official", highestBid: 10000, bids: [] },
-  chats: [],
-  notifications: []
-};
+const baseData =
+  typeof BMK_DATA !== "undefined"
+    ? BMK_DATA
+    : {
+        sellers: {},
+        posts: [],
+        auction: {
+          item: "Demo Auction Item",
+          seller: "BMK Official",
+          highestBid: 10000,
+          bids: []
+        },
+        chats: [],
+        notifications: []
+      };
 
 const defaultState = {
   lang: "my",
@@ -41,6 +57,7 @@ const defaultState = {
   warehouseFilter: "auto",
   warehouseFolder: "All",
   warehouseCategory: "All",
+  auctionFilter: "active", // active | ended
   search: "",
   availableMMK: 500000,
   reservedMMK: 0,
@@ -90,6 +107,31 @@ function normalizeWarehouseItem(item, index) {
   };
 }
 
+function normalizeAuctionLot(lot, index) {
+  const createdAt = lot.createdAt || new Date().toISOString();
+  const endsAt =
+    lot.endsAt ||
+    new Date(new Date(createdAt).getTime() + 60 * 60 * 1000).toISOString();
+  return {
+    id: lot.id || `lot_${Date.now()}_${index}`,
+    mode: lot.mode || "single",
+    title: lot.title || "Auction Lot",
+    seller: lot.seller || "BMK Seller",
+    itemsCount: Number(lot.itemsCount || (lot.secretItems ? lot.secretItems.length : 1)),
+    secretItems: Array.isArray(lot.secretItems) ? lot.secretItems : [],
+    basePrice: Number(lot.basePrice || lot.startPrice || 0),
+    startPrice: Number(lot.startPrice || 0),
+    highestBid: Number(lot.highestBid || lot.startPrice || 0),
+    highestBidder: lot.highestBidder || null,
+    minStep: Number(lot.minStep || 1000),
+    bids: Array.isArray(lot.bids) ? lot.bids : [],
+    status: lot.status || "active", // active | settled | unsold
+    winner: lot.winner || null,
+    endsAt,
+    createdAt
+  };
+}
+
 function loadState() {
   try {
     let raw = localStorage.getItem(STATE_KEY);
@@ -105,8 +147,8 @@ function loadState() {
     const saved = JSON.parse(raw || "{}");
     const merged = { ...cloneData(defaultState), ...saved };
     merged.warehouse = (merged.warehouse || []).map(normalizeWarehouseItem);
+    merged.auctionLots = (merged.auctionLots || []).map(normalizeAuctionLot);
     merged.boxDraftIds = Array.isArray(merged.boxDraftIds) ? merged.boxDraftIds : [];
-    merged.auctionLots = Array.isArray(merged.auctionLots) ? merged.auctionLots : [];
     merged.soldArchive = Array.isArray(merged.soldArchive) ? merged.soldArchive : [];
     merged.escrowOrders = Array.isArray(merged.escrowOrders) ? merged.escrowOrders : [];
     merged.notifications = Array.isArray(merged.notifications) ? merged.notifications : [];
@@ -209,6 +251,118 @@ function releaseEscrowToSeller(ord, noteText) {
     `💰 Escrow Released: ${ord.title} အတွက် ရောင်းသူထံ ${formatMMK(netToSeller)} လွှဲပြီး (BMK fee 0.1%: ${formatMMK(sellerFee)})။`
   );
   return true;
+}
+
+/* Auction Auto-Settlement */
+function settleAuctionLot(lot) {
+  if (!lot || lot.status !== "active") return false;
+  const nowIso = new Date().toISOString();
+  const withdrawDeadline = new Date(Date.now() + WITHDRAW_WINDOW_MS).toISOString();
+  const me = session.name || "Demo Member";
+
+  if (!lot.highestBidder || !lot.bids.length) {
+    lot.status = "unsold";
+    lot.winner = null;
+    pushNotification(`🔨 လေလံပိတ်ပါပြီ: "${lot.title}" အတွက် လေလံဆွဲသူမရှိပါ။`);
+    return true;
+  }
+
+  const winAmount = lot.highestBid;
+  const winner = lot.highestBidder;
+  lot.status = "settled";
+  lot.winner = winner;
+
+  // Move winner's reserved funds to Escrow
+  if (winner === me) {
+    state.reservedMMK = Math.max(0, state.reservedMMK - winAmount);
+    state.escrowMMK += winAmount;
+  }
+
+  const orderId = `esc_auc_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+
+  // Create Delivery Service order
+  state.escrowOrders.unshift({
+    id: orderId,
+    postId: lot.id,
+    buyer: winner,
+    seller: lot.seller,
+    title: lot.title,
+    price: winAmount,
+    emoji: lot.mode === "box" ? "📦" : "🔨",
+    category: lot.mode === "box" ? "Mystery Box" : "Auction",
+    deliveryRoute: "BMK Office",
+    courier: "",
+    trackingCode: "",
+    handoverProofUrl: "",
+    status: "Escrow Held",
+    handoverAt: null,
+    deliveredAt: null,
+    autoReleaseAt: null,
+    complaintReason: "",
+    officialNote: "လေလံအနိုင်ရပစ္စည်း — ၁ နာရီအတွင်း ထုတ်ယူမည်မနှိပ်ပါက BMK ရုံးသို့ ပို့ရမည်။",
+    createdAt: nowIso
+  });
+
+  // Archive as Sold
+  state.soldArchive.unshift({
+    id: `sold_auc_${Date.now()}`,
+    postId: lot.id,
+    seller: lot.seller,
+    buyer: winner,
+    title: lot.title,
+    price: winAmount,
+    emoji: lot.mode === "box" ? "📦" : "🔨",
+    category: lot.mode === "box" ? "Mystery Box" : "Auction",
+    soldAt: nowIso
+  });
+
+  // Deliver secret items (if Box) or single item to winner's Warehouse
+  const itemsToMove =
+    lot.secretItems && lot.secretItems.length
+      ? lot.secretItems
+      : [{ title: lot.title, emoji: "🔨", category: "Auction", mediaUrl: "" }];
+
+  itemsToMove.forEach((it, idx) => {
+    state.warehouse.unshift(
+      normalizeWarehouseItem(
+        {
+          orderId,
+          title: it.title || lot.title,
+          price: Math.round(winAmount / itemsToMove.length),
+          emoji: it.emoji || (lot.mode === "box" ? "📦" : "🔨"),
+          mediaUrl: it.mediaUrl || "",
+          seller: lot.seller,
+          city: it.city || "Myanmar",
+          category: it.category || "Auction",
+          folder: "",
+          lockedAction: null,
+          status: "In Warehouse",
+          purchasedAt: nowIso,
+          withdrawDeadline
+        },
+        idx
+      )
+    );
+  });
+
+  pushNotification(
+    `🏆 လေလံအနိုင်ရသူ ပေါ်ထွက်ပါပြီ! "${lot.title}" ကို ${winner} က ${formatMMK(winAmount)} ဖြင့် အနိုင်ရပြီး Warehouse သို့ ပို့လိုက်ပါပြီ။`
+  );
+  return true;
+}
+
+function processAuctionEndings(shouldRender = false) {
+  const now = Date.now();
+  let changed = false;
+  state.auctionLots.forEach((lot) => {
+    if (lot.status === "active" && lot.endsAt && now >= new Date(lot.endsAt).getTime()) {
+      if (settleAuctionLot(lot)) changed = true;
+    }
+  });
+  if (changed) {
+    saveState();
+    if (shouldRender) render();
+  }
 }
 
 function applyExpiredStorageFees(shouldRender = false) {
@@ -615,7 +769,7 @@ function renderWarehouse() {
     <div class="card box-draft-banner">
       <strong>⚠️ Warehouse ထိန်းသိမ်းခ & ၁ နာရီ စည်းမျဉ်း</strong>
       <div class="muted" style="margin-top:4px;line-height:1.5">
-        ဝယ်ပြီး <strong>၁ နာရီအတွင်း</strong> "ပစ္စည်းထုတ်ယူမည်" ကို နှိပ်မှ Delivery က ဝယ်သူထံ တိုက်ရိုက်ပို့မည်။ ကျော်သွားပါက (သို့မဟုတ် တခြားခလုတ်နှိပ်/မနှိပ်ပါက) Delivery က <strong>BMK ရုံးသို့ ပို့မည်</strong>ဖြစ်ပြီး ထိန်းသိမ်းခအဖြစ် ဝယ်သူထံမှ ပစ္စည်းတန်ဖိုး၏ <strong>0.1%</strong> ကို ဖြတ်တောက်ပါမည်။ နောင်မှ ထုတ်ယူပါက BMK ရုံးက Delivery အပ်ပြီး ပို့ပေးပါမည်။
+        ဝယ်ပြီး <strong>၁ နာရီအတွင်း</strong> "ပစ္စည်းထုတ်ယူမည်" ကို နှိပ်မှ Delivery က ဝယ်သူထံ တိုက်ရိုက်ပို့မည်။ ကျော်သွားပါက (သို့မဟုတ် တခြားခလုတ်နှိပ်/မနှိပ်ပါက) Delivery က <strong>BMK ရုံးသို့ ပို့မည်</strong>ဖြစ်ပြီး ထိန်းသိမ်းခအဖြစ် ဝယ်သူထံမှ ပစ္စည်းတန်ဖိုး၏ <strong>0.1%</strong> ကို ဖြတ်တောက်ပါမည်။
       </div>
     </div>
   `;
@@ -804,50 +958,96 @@ function renderDeliveryPage() {
 }
 
 function renderAuction() {
-  const a = state.auction || { item: "Demo Lot", seller: "BMK", highestBid: 0, bids: [] };
   const me = session.name || "Demo Member";
+  const lots = (state.auctionLots || []).map(normalizeAuctionLot);
+  const activeLots = lots.filter((l) => l.status === "active");
+  const endedLots = lots.filter((l) => l.status !== "active");
+  const visibleLots = state.auctionFilter === "ended" ? endedLots : activeLots;
 
-  const lotsHtml = state.auctionLots.map((lot) => {
-    const isOwner = lot.seller === me;
-    const secretListHtml =
-      lot.mode === "box"
-        ? isOwner
-          ? `<div class="muted" style="margin-top:6px">🔒 Owner Secret Contents: ${(lot.secretItems || []).map((x) => escapeHtml(x.title)).join(", ")}</div>`
-          : `<div class="muted" style="margin-top:6px">📦 Mystery Box · ပစ္စည်း ${lot.itemsCount} မျိုး ပါဝင်သည်</div>`
-        : "";
+  const lotsHtml = visibleLots
+    .map((lot) => {
+      const isOwner = lot.seller === me;
+      const isActive = lot.status === "active";
+      const minNextBid = lot.bids.length ? lot.highestBid + lot.minStep : lot.startPrice;
 
-    return `
-      <div class="card">
-        <strong>${lot.mode === "box" ? "📦 Box Auction" : "🔨 Single Auction"} · ${escapeHtml(lot.title)}</strong>
-        <div class="muted">Seller: ${escapeHtml(lot.seller)} · Start: ${formatMMK(lot.startPrice)} · Highest: ${formatMMK(lot.highestBid)}</div>
-        ${secretListHtml}
-        <div style="margin-top:10px;display:flex;gap:8px">
-          <input type="number" class="input bid-lot-input" data-lot-id="${escapeHtml(lot.id)}" style="margin-bottom:0" placeholder="Bid (MMK)" min="${lot.highestBid + 1000}" step="1000" />
-          <button type="button" class="btn btn-primary" data-bid-lot="${escapeHtml(lot.id)}">Bid</button>
-        </div>
-      </div>
-    `;
-  }).join("");
+      const secretListHtml =
+        lot.mode === "box"
+          ? isOwner || (lot.status === "settled" && lot.winner === me)
+            ? `<div class="muted" style="margin-top:6px">🔓 Box Contents: ${(lot.secretItems || []).map((x) => escapeHtml(x.title)).join(", ")}</div>`
+            : `<div class="muted" style="margin-top:6px">📦 Mystery Box · ပစ္စည်း ${lot.itemsCount} မျိုး ပါဝင်သည် (ပိတ်မှသာ အနိုင်ရသူ မြင်ရမည်)</div>`
+          : "";
+
+      const statusBadgeHtml = isActive
+        ? `<span class="status-badge courier">⏱️ <span data-auction-countdown="${escapeHtml(lot.id)}">${formatCountdown(lot.endsAt)}</span></span>`
+        : lot.status === "settled"
+          ? `<span class="status-badge done">🏆 Winner: ${escapeHtml(lot.winner)}</span>`
+          : `<span class="status-badge">ပိတ်ပြီး (ဆွဲသူမရှိ)</span>`;
+
+      const bidControlsHtml = isActive
+        ? `
+          <div style="margin-top:10px;display:flex;gap:8px">
+            <input type="number" class="input bid-lot-input" data-lot-id="${escapeHtml(lot.id)}" style="margin-bottom:0" placeholder="Bid (${minNextBid}+)" min="${minNextBid}" step="${lot.minStep}" value="${minNextBid}" />
+            <button type="button" class="btn btn-primary" data-bid-lot="${escapeHtml(lot.id)}">Bid</button>
+          </div>
+          <div style="margin-top:6px;display:flex;justify-content:space-between;align-items:center">
+            <span class="muted">Min Step: +${formatMMK(lot.minStep)}</span>
+            <button type="button" class="mini-react-btn" data-end-lot-now="${escapeHtml(lot.id)}">⏩ End Auction Now</button>
+          </div>
+        `
+        : `<div class="muted" style="margin-top:8px">${lot.status === "settled" ? "လေလံအနိုင်ရပစ္စည်းကို Warehouse & Delivery Services သို့ လွှဲပြောင်းပြီးပါပြီ။" : "လေလံပိတ်ပြီးပါပြီ။"}</div>`;
+
+      const historyHtml = lot.bids.length
+        ? `
+          <div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border)">
+            <div class="muted" style="margin-bottom:4px">Bid History (${lot.bids.length})</div>
+            ${lot.bids
+              .slice()
+              .reverse()
+              .slice(0, 4)
+              .map(
+                (b) => `
+                  <div style="display:flex;justify-content:space-between;font-size:12px;margin-top:2px">
+                    <span>${escapeHtml(b.user)} ${b.user === lot.highestBidder ? "👑" : ""}</span>
+                    <strong>${formatMMK(b.amount)}</strong>
+                  </div>
+                `
+              )
+              .join("")}
+          </div>
+        `
+        : `<div class="muted" style="margin-top:8px">လေလံဆွဲထားသူ မရှိသေးပါ။</div>`;
+
+      return `
+        <article class="card">
+          <div class="card-row">
+            <div>
+              <strong>${lot.mode === "box" ? "📦 Box Auction" : "🔨 Single Auction"} · ${escapeHtml(lot.title)}</strong>
+              <div class="muted">Seller: ${escapeHtml(lot.seller)} · Start: ${formatMMK(lot.startPrice)}</div>
+              <div class="price">Current: ${formatMMK(lot.highestBid)} ${lot.highestBidder ? `(${escapeHtml(lot.highestBidder)})` : ""}</div>
+            </div>
+            ${statusBadgeHtml}
+          </div>
+          ${secretListHtml}
+          ${bidControlsHtml}
+          ${historyHtml}
+        </article>
+      `;
+    })
+    .join("");
 
   return `
     <div class="card wallet-banner">
       <div class="stat-box"><span class="muted">Available</span><strong>${formatMMK(state.availableMMK)}</strong></div>
+      <div class="stat-box"><span class="muted">Reserved (Bid)</span><strong>${formatMMK(state.reservedMMK)}</strong></div>
       <div class="stat-box"><span class="muted">Escrow</span><strong>${formatMMK(state.escrowMMK)}</strong></div>
-      <div class="stat-box"><span class="muted">Seller Wallet</span><strong>${formatMMK(state.sellerWalletMMK)}</strong></div>
     </div>
-    ${lotsHtml}
-    <div class="card">
-      <strong>${escapeHtml(a.item)}</strong>
-      <div class="muted">Seller: ${escapeHtml(a.seller)} · Highest: ${formatMMK(a.highestBid)}</div>
-      <div style="margin-top:10px;display:flex;gap:8px">
-        <input id="bidInput" type="number" class="input" style="margin-bottom:0" placeholder="Your bid (MMK)" min="${(a.highestBid || 0) + 1000}" step="1000" />
-        <button type="button" id="bidBtn" class="btn btn-primary">Confirm Bid</button>
-      </div>
+
+    <div class="chips">
+      <button type="button" class="chip ${state.auctionFilter === "active" ? "active" : ""}" data-auc-filter="active">🔥 Active (${activeLots.length})</button>
+      <button type="button" class="chip ${state.auctionFilter === "ended" ? "active" : ""}" data-auc-filter="ended">🏁 Ended (${endedLots.length})</button>
     </div>
-    <div class="card">
-      <strong>Bid history</strong>
-      ${(a.bids || []).slice().reverse().map((b) => `<div class="muted" style="margin-top:6px">${escapeHtml(b.user)} · ${formatMMK(b.amount)}</div>`).join("")}
-    </div>
+
+    ${lotsHtml || `<div class="card muted">လက်ရှိ ${state.auctionFilter === "ended" ? "ပိတ်ပြီးသား" : "ဖွင့်ထားသော"} လေလံပစ္စည်း မရှိပါ။ Warehouse မှတစ်ဆင့် လေလံတင်နိုင်ပါသည်။</div>`}
   `;
 }
 
@@ -918,6 +1118,7 @@ function renderAccount() {
 function render() {
   applyExpiredStorageFees(false);
   processAutoReleases(false);
+  processAuctionEndings(false);
   applyShellPrefs();
   const container = document.getElementById("screenContainer");
   if (!container) return;
@@ -1066,1023 +1267,4 @@ function openBuyConfirmModal(postId) {
   const storageFeePreview = calcFee01Percent(post.price);
   const modal = document.getElementById("utilityModal");
   modal.querySelector(".modal-card").classList.remove("lightbox-card");
-  document.getElementById("modalTitle").textContent = "Escrow ဖြင့် ဝယ်ယူမှု အတည်ပြုရန်";
-  document.getElementById("modalBody").innerHTML = `
-    <div class="checkout-summary">
-      <div class="checkout-row"><span class="muted">ပစ္စည်း</span><strong>${escapeHtml(titleText)}</strong></div>
-      <div class="checkout-row"><span class="muted">ရောင်းသူ</span><span>${escapeHtml(post.seller)} (${escapeHtml(post.city)})</span></div>
-      <div class="checkout-row"><span class="muted">ရောင်းသူ ဝန်ဆောင်ခ (0.1%)</span><span>${formatMMK(sellerFeePreview)}</span></div>
-      <div class="checkout-row"><span class="muted">၁ နာရီကျော် ထိန်းသိမ်းခ (0.1%)</span><span>${formatMMK(storageFeePreview)}</span></div>
-      <div class="checkout-total"><span>ပေးချေရမည့် ဈေးနှုန်း</span><span>${formatMMK(post.price)}</span></div>
-    </div>
-    <label class="muted" for="bankPassInput" style="display:block;margin-bottom:6px">ဘဏ်အကောင့် Password (Demo default: 123456)</label>
-    <input id="bankPassInput" type="password" class="input" placeholder="Enter bank account password" autocomplete="off" />
-    <div id="buyErrorText" class="error-text hidden"></div>
-    <div style="display:flex;gap:8px;margin-top:8px">
-      <button type="button" id="cancelBuyBtn" class="btn btn-outline" style="flex:1">Cancel</button>
-      <button type="button" id="confirmBuyBtn" class="btn btn-primary" style="flex:1">Escrow ဖြင့် ရှင်းမည်</button>
-    </div>
-  `;
-  modal.classList.remove("hidden");
-
-  document.getElementById("cancelBuyBtn").onclick = () => modal.classList.add("hidden");
-  document.getElementById("confirmBuyBtn").onclick = () => {
-    const pass = document.getElementById("bankPassInput").value;
-    const errEl = document.getElementById("buyErrorText");
-    if (pass !== state.bankPin) {
-      errEl.textContent = "ဘဏ်အကောင့် password မှားနေပါတယ်။";
-      errEl.classList.remove("hidden");
-      return;
-    }
-    if (state.availableMMK < post.price) {
-      errEl.textContent = "Demo balance မလုံလောက်ပါ။";
-      errEl.classList.remove("hidden");
-      return;
-    }
-
-    const nowMs = Date.now();
-    const purchasedAt = new Date(nowMs).toISOString();
-    const withdrawDeadline = new Date(nowMs + WITHDRAW_WINDOW_MS).toISOString();
-    const orderId = `esc_${nowMs}`;
-    const buyer = session.name || "Demo Member";
-
-    state.availableMMK -= post.price;
-    state.escrowMMK += post.price;
-    post.sold = true;
-
-    state.soldArchive.unshift({
-      id: `sold_${nowMs}`,
-      postId: post.id,
-      seller: post.seller,
-      buyer,
-      title: titleText,
-      price: post.price,
-      emoji: post.mediaEmoji || "📦",
-      category: post.category || "General",
-      soldAt: purchasedAt
-    });
-
-    state.escrowOrders.unshift({
-      id: orderId,
-      postId: post.id,
-      buyer,
-      seller: post.seller,
-      title: titleText,
-      price: post.price,
-      emoji: post.mediaEmoji || "📦",
-      category: post.category || "General",
-      deliveryRoute: "BMK Office",
-      courier: "",
-      trackingCode: "",
-      handoverProofUrl: "",
-      status: "Escrow Held",
-      handoverAt: null,
-      deliveredAt: null,
-      autoReleaseAt: null,
-      complaintReason: "",
-      officialNote: "၁ နာရီအတွင်း ထုတ်ယူမည်မနှိပ်ပါက Delivery က BMK ရုံးသို့ ပို့ရမည်။",
-      createdAt: purchasedAt
-    });
-
-    state.warehouse.unshift(
-      normalizeWarehouseItem(
-        {
-          orderId,
-          title: titleText,
-          price: post.price,
-          emoji: post.mediaEmoji || "📦",
-          mediaUrl: post.mediaUrl || "",
-          seller: post.seller,
-          city: post.city,
-          category: post.category || "General",
-          folder: "",
-          lockedAction: null,
-          status: "In Warehouse",
-          purchasedAt,
-          withdrawDeadline
-        },
-        0
-      )
-    );
-
-    pushNotification(
-      `⏰ "${titleText}" ကို ဝယ်ပြီးပါပြီ။ ၁ နာရီအတွင်း Warehouse မှာ ထုတ်ယူမည်မနှိပ်ပါက BMK ရုံးသို့ ပို့ပြီး ထိန်းသိမ်းခ 0.1% (${formatMMK(storageFeePreview)}) ဖြတ်တောက်ပါမည်။`
-    );
-
-    if (activePostThreadId === post.id) activePostThreadId = null;
-    saveState();
-    modal.classList.add("hidden");
-    render();
-    alert("ငွေရှင်းပြီးပါပြီ။ ၁ နာရီအတွင်း Warehouse မှာ ထုတ်ယူမည်နှိပ်မှ ဝယ်သူဆီ တိုက်ရိုက်ပို့မည်ဖြစ်သည်။");
-  };
-}
-
-function openSellerHandoverModal(orderId) {
-  const ord = state.escrowOrders.find((x) => x.id === orderId);
-  if (!ord) return;
-  const modal = document.getElementById("utilityModal");
-  modal.querySelector(".modal-card").classList.remove("lightbox-card");
-  document.getElementById("modalTitle").textContent = "Delivery သို့ ပစ္စည်းအပ်နှံကြောင်း အတည်ပြုရန်";
-  document.getElementById("modalBody").innerHTML = `
-    <div class="checkout-summary">
-      <div class="checkout-row"><span class="muted">ပစ္စည်း</span><strong>${escapeHtml(ord.title)}</strong></div>
-      <div class="checkout-row"><span class="muted">ပို့ဆောင်မည့်နေရာ</span><strong>${escapeHtml(ord.deliveryRoute || "BMK Office")}</strong></div>
-    </div>
-    <select id="handoverCourier" class="input">
-      <option value="Exp Delivery">Exp Delivery</option>
-      <option value="KEX Express">KEX Express</option>
-      <option value="Flash Express">Flash Express</option>
-      <option value="Royal Express">Royal Express</option>
-    </select>
-    <input id="handoverTracking" class="input" placeholder="Tracking / Waybill နံပါတ် (အနည်းဆုံး ၆ လုံး)" />
-    <input id="handoverProof" class="input" placeholder="ပြေစာဓာတ်ပုံ Link / Proof URL" />
-    <div id="handoverErr" class="error-text hidden"></div>
-    <button type="button" id="submitHandoverBtn" class="btn btn-accent" style="width:100%">အပ်နှံပြီးကြောင်း တင်မည်</button>
-  `;
-  modal.classList.remove("hidden");
-
-  document.getElementById("submitHandoverBtn").onclick = () => {
-    const courier = document.getElementById("handoverCourier").value;
-    const tracking = document.getElementById("handoverTracking").value.trim();
-    const proof = document.getElementById("handoverProof").value.trim();
-    const errEl = document.getElementById("handoverErr");
-
-    if (!tracking || tracking.length < 6 || !proof) {
-      errEl.textContent = "Waybill နံပါတ် (အနည်းဆုံး ၆ လုံး) နှင့် ပြေစာဓာတ်ပုံ Proof နှစ်ခုလုံး ထည့်ပေးပါ။";
-      errEl.classList.remove("hidden");
-      return;
-    }
-
-    ord.courier = courier;
-    ord.trackingCode = tracking;
-    ord.handoverProofUrl = proof;
-    ord.handoverAt = new Date().toISOString();
-    ord.status = "Pending Courier Verification";
-    ord.officialNote = `ရောင်းသူက ${courier} (${tracking}) သို့ အပ်ပြီးပါပြီ (${ord.deliveryRoute || "BMK Office"})။`;
-    saveState();
-    modal.classList.add("hidden");
-    render();
-  };
-}
-
-function openResellModal(itemId) {
-  const idx = state.warehouse.findIndex((x) => x.id === itemId);
-  if (idx < 0) return;
-  const item = normalizeWarehouseItem(state.warehouse[idx], idx);
-
-  const modal = document.getElementById("utilityModal");
-  modal.querySelector(".modal-card").classList.remove("lightbox-card");
-  document.getElementById("modalTitle").textContent = "အရောင်း Post အဖြစ် ပြန်တင်ရန်";
-  document.getElementById("modalBody").innerHTML = `
-    <div class="checkout-summary">
-      <div class="checkout-row"><span class="muted">ဝယ်ရင်းဈေး</span><span>${formatMMK(item.price)}</span></div>
-      <div class="checkout-row"><span class="muted">ရောင်းသူ ဝန်ဆောင်ခ</span><span>0.1%</span></div>
-    </div>
-    <label class="muted">Caption (စိတ်ကြိုက်ပြင်နိုင်သည်)</label>
-    <textarea id="resellCaptionInput" class="input" rows="3" placeholder="Caption ရေးပါ...">${escapeHtml(item.title)}</textarea>
-    <label class="muted">ရောင်းမည့် ဈေးနှုန်း (MMK)</label>
-    <input id="resellPriceInput" type="number" class="input" value="${item.price}" min="1000" step="500" />
-    <label class="muted">ရောင်းချမည့် အုပ်စု</label>
-    <select id="resellAudienceSelect" class="input">
-      <option value="public">Public (အများပြည်သူသို့ ရောင်းမည်)</option>
-      <option value="friend">Friend (မိတ်ဆွေများကိုသာ ရောင်းမည်)</option>
-    </select>
-    <div id="resellErr" class="error-text hidden"></div>
-    <button type="button" id="confirmResellBtn" class="btn btn-accent" style="width:100%">တင်မည်</button>
-  `;
-  modal.classList.remove("hidden");
-
-  document.getElementById("confirmResellBtn").onclick = () => {
-    const customCaption = document.getElementById("resellCaptionInput").value.trim();
-    const price = Number(document.getElementById("resellPriceInput").value || 0);
-    const audience = document.getElementById("resellAudienceSelect").value;
-    const errEl = document.getElementById("resellErr");
-    if (!customCaption) {
-      errEl.textContent = "Caption ထည့်ပေးပါ။";
-      errEl.classList.remove("hidden");
-      return;
-    }
-    if (!price || price <= 0) {
-      errEl.textContent = "မှန်ကန်သော ရောင်းဈေး ထည့်ပေးပါ။";
-      errEl.classList.remove("hidden");
-      return;
-    }
-
-    const me = session.name || "Demo Member";
-    state.warehouse[idx] = { ...item, lockedAction: "resell", status: "Listed Resell" };
-    state.boxDraftIds = state.boxDraftIds.filter((id) => id !== item.id);
-
-    state.posts.unshift({
-      id: `p_sale_${Date.now()}`,
-      type: "photo",
-      seller: me,
-      time: "Just now",
-      privacy: audience === "friend" ? "Friends" : "Public",
-      audience,
-      city: item.city || "Yangon",
-      category: item.category || "General",
-      captionMy: customCaption,
-      captionEn: customCaption,
-      price,
-      mediaUrl: item.mediaUrl || "",
-      mediaEmoji: item.emoji || "📦",
-      reactions: { like: 0, love: 0, haha: 0, angry: 0 },
-      comments: [],
-      shares: 0
-    });
-
-    saveState();
-    modal.classList.add("hidden");
-    render();
-  };
-}
-
-function openSingleAuctionModal(itemId) {
-  const idx = state.warehouse.findIndex((x) => x.id === itemId);
-  if (idx < 0) return;
-  const item = normalizeWarehouseItem(state.warehouse[idx], idx);
-
-  const minPrice = Math.round(item.price * 0.2);
-  const maxPrice = Math.round(item.price * 0.5);
-
-  const modal = document.getElementById("utilityModal");
-  modal.querySelector(".modal-card").classList.remove("lightbox-card");
-  document.getElementById("modalTitle").textContent = "လေလံတင်ရန် (20% - 50%)";
-  document.getElementById("modalBody").innerHTML = `
-    <div class="checkout-summary">
-      <div class="checkout-row"><span class="muted">ပစ္စည်း</span><strong>${escapeHtml(item.title)}</strong></div>
-      <div class="checkout-row"><span class="muted">ဝယ်ရင်းဈေး</span><span>${formatMMK(item.price)}</span></div>
-      <div class="checkout-total"><span>ခွင့်ပြု လေလံဈေး</span><span>${formatMMK(minPrice)} – ${formatMMK(maxPrice)}</span></div>
-    </div>
-    <input id="auctionStartInput" type="number" class="input" value="${minPrice}" />
-    <div id="auctionErr" class="error-text hidden"></div>
-    <button type="button" id="confirmAuctionBtn" class="btn btn-primary" style="width:100%">လေလံစာမျက်နှာသို့ တင်မည်</button>
-  `;
-  modal.classList.remove("hidden");
-
-  document.getElementById("confirmAuctionBtn").onclick = () => {
-    const startPrice = Number(document.getElementById("auctionStartInput").value || 0);
-    const errEl = document.getElementById("auctionErr");
-    if (startPrice < minPrice || startPrice > maxPrice) {
-      errEl.textContent = `လေလံဈေးသည် ${formatMMK(minPrice)} နှင့် ${formatMMK(maxPrice)} ကြားသာ ဖြစ်ရမည်။`;
-      errEl.classList.remove("hidden");
-      return;
-    }
-
-    const me = session.name || "Demo Member";
-    state.warehouse[idx] = { ...item, lockedAction: "auction", status: "In Auction" };
-    state.boxDraftIds = state.boxDraftIds.filter((id) => id !== item.id);
-
-    state.auctionLots.unshift({
-      id: `lot_${Date.now()}`,
-      mode: "single",
-      title: item.title,
-      seller: me,
-      itemsCount: 1,
-      secretItems: [item],
-      basePrice: item.price,
-      startPrice,
-      highestBid: startPrice,
-      bids: [],
-      createdAt: new Date().toISOString()
-    });
-
-    saveState();
-    modal.classList.add("hidden");
-    state.tab = "auction";
-    render();
-  };
-}
-
-function openBoxAuctionModal() {
-  const visibleItems = state.warehouse
-    .map(normalizeWarehouseItem)
-    .filter((i) => !["Listed Resell", "In Auction", "In Box Auction"].includes(i.status));
-
-  const selectedItems = visibleItems.filter((i) => state.boxDraftIds.includes(i.id));
-  if (selectedItems.length < 2) {
-    alert("Box ပုံစံနဲ့ လေလံတင်ရန် ပစ္စည်း ၂ မျိုးနဲ့အထက် ရွေးချယ်ထားရပါမည်။");
-    return;
-  }
-
-  const totalBase = selectedItems.reduce((sum, x) => sum + Number(x.price || 0), 0);
-  const minPrice = Math.round(totalBase * 0.2);
-  const maxPrice = Math.round(totalBase * 0.5);
-
-  const modal = document.getElementById("utilityModal");
-  modal.querySelector(".modal-card").classList.remove("lightbox-card");
-  document.getElementById("modalTitle").textContent = `📦 Box လေလံ (${selectedItems.length} မျိုး)`;
-  document.getElementById("modalBody").innerHTML = `
-    <div class="checkout-summary">
-      <div class="checkout-row"><span class="muted">ပစ္စည်းအရေအတွက်</span><strong>${selectedItems.length} မျိုး</strong></div>
-      <div class="checkout-row"><span class="muted">စုစုပေါင်း ဝယ်ရင်းဈေး</span><span>${formatMMK(totalBase)}</span></div>
-      <div class="checkout-total"><span>ခွင့်ပြု Box လေလံဈေး</span><span>${formatMMK(minPrice)} – ${formatMMK(maxPrice)}</span></div>
-    </div>
-    ${selectedItems.map((x) => `<div class="box-check-row"><span>${escapeHtml(x.emoji)}</span><strong>${escapeHtml(x.title)}</strong></div>`).join("")}
-    <input id="boxAuctionPriceInput" type="number" class="input" style="margin-top:8px" value="${minPrice}" />
-    <div id="boxAuctionErr" class="error-text hidden"></div>
-    <button type="button" id="confirmBoxAuctionBtn" class="btn btn-primary" style="width:100%">Box လေလံတင်မည်</button>
-  `;
-  modal.classList.remove("hidden");
-
-  document.getElementById("confirmBoxAuctionBtn").onclick = () => {
-    const startPrice = Number(document.getElementById("boxAuctionPriceInput").value || 0);
-    const errEl = document.getElementById("boxAuctionErr");
-    if (startPrice < minPrice || startPrice > maxPrice) {
-      errEl.textContent = `Box လေလံဈေးသည် ${formatMMK(minPrice)} နှင့် ${formatMMK(maxPrice)} ကြားသာ ဖြစ်ရမည်။`;
-      errEl.classList.remove("hidden");
-      return;
-    }
-
-    const me = session.name || "Demo Member";
-    const idSet = new Set(selectedItems.map((x) => x.id));
-    state.warehouse = state.warehouse.map((raw, i) => {
-      const norm = normalizeWarehouseItem(raw, i);
-      return idSet.has(norm.id) ? { ...norm, lockedAction: "box", status: "In Box Auction" } : norm;
-    });
-    state.boxDraftIds = [];
-
-    state.auctionLots.unshift({
-      id: `box_${Date.now()}`,
-      mode: "box",
-      title: `Mystery Box (${selectedItems.length} Items)`,
-      seller: me,
-      itemsCount: selectedItems.length,
-      secretItems: selectedItems,
-      basePrice: totalBase,
-      startPrice,
-      highestBid: startPrice,
-      bids: [],
-      createdAt: new Date().toISOString()
-    });
-
-    saveState();
-    modal.classList.add("hidden");
-    state.tab = "auction";
-    render();
-  };
-}
-
-function openComplaintModal(orderId) {
-  const ord = state.escrowOrders.find((x) => x.id === orderId);
-  if (!ord) return;
-  const modal = document.getElementById("utilityModal");
-  modal.querySelector(".modal-card").classList.remove("lightbox-card");
-  document.getElementById("modalTitle").textContent = "BMK Official Office · Complain တက်ရန်";
-  document.getElementById("modalBody").innerHTML = `
-    <div class="checkout-summary">
-      <div class="checkout-row"><span class="muted">ပစ္စည်း</span><strong>${escapeHtml(ord.title)}</strong></div>
-      <div class="checkout-row"><span class="muted">Escrow ပမာဏ</span><span>${formatMMK(ord.price)}</span></div>
-    </div>
-    <textarea id="complaintReasonInput" class="input" rows="3" placeholder="Complain အကြောင်းရင်းကို ရေးပါ..."></textarea>
-    <div id="complaintErr" class="error-text hidden"></div>
-    <button type="button" id="submitComplaintBtn" class="btn btn-primary" style="width:100%">Official ရုံးသို့ တင်မည်</button>
-  `;
-  modal.classList.remove("hidden");
-
-  document.getElementById("submitComplaintBtn").onclick = () => {
-    const reason = document.getElementById("complaintReasonInput").value.trim();
-    const errEl = document.getElementById("complaintErr");
-    if (!reason) {
-      errEl.textContent = "Complain အကြောင်းရင်း ထည့်ပေးပါ။";
-      errEl.classList.remove("hidden");
-      return;
-    }
-    ord.status = "Dispute Review";
-    ord.autoReleaseAt = null;
-    ord.complaintReason = reason;
-    ord.officialNote = "BMK Official Office က စစ်ဆေးနေပါသည်။";
-    saveState();
-    modal.classList.add("hidden");
-    render();
-  };
-}
-
-function openMoveFolderModal(itemId) {
-  const idx = state.warehouse.findIndex((x) => x.id === itemId);
-  if (idx < 0) return;
-  const current = normalizeWarehouseItem(state.warehouse[idx], idx);
-
-  const modal = document.getElementById("utilityModal");
-  modal.querySelector(".modal-card").classList.remove("lightbox-card");
-  document.getElementById("modalTitle").textContent = "Folder သတ်မှတ် / ပြောင်းရန်";
-  document.getElementById("modalBody").innerHTML = `
-    <div class="chips" style="margin-bottom:10px">
-      ${["", "Personal", "Resell", "Gift"].map((f) => `<button type="button" class="chip" data-pick-folder="${f}">${f || "Auto Category"}</button>`).join("")}
-    </div>
-    <input id="customFolderInput" class="input" value="${escapeHtml(current.folder)}" placeholder="Folder name..." />
-    <button type="button" id="saveFolderBtn" class="btn btn-accent" style="width:100%">Save Folder</button>
-  `;
-  modal.classList.remove("hidden");
-
-  document.querySelectorAll("[data-pick-folder]").forEach((btn) => {
-    btn.onclick = () => {
-      document.getElementById("customFolderInput").value = btn.dataset.pickFolder;
-    };
-  });
-
-  document.getElementById("saveFolderBtn").onclick = () => {
-    const folder = document.getElementById("customFolderInput").value.trim();
-    state.warehouse[idx] = { ...current, folder };
-    if (folder) state.warehouseFolder = folder;
-    saveState();
-    modal.classList.add("hidden");
-    render();
-  };
-}
-
-function toggleCommentReaction(comment, key) {
-  comment.reactions = comment.reactions || { like: 0, love: 0, haha: 0, angry: 0 };
-  const prev = state.commentReactions[comment.id];
-  if (prev && comment.reactions[prev] > 0) comment.reactions[prev] -= 1;
-  if (prev === key) delete state.commentReactions[comment.id];
-  else {
-    comment.reactions[key] = (comment.reactions[key] || 0) + 1;
-    state.commentReactions[comment.id] = key;
-  }
-  saveState();
-}
-
-function toggleReplyReaction(reply, key) {
-  reply.reactions = reply.reactions || { like: 0, love: 0, haha: 0, angry: 0 };
-  const prev = state.replyReactions[reply.id];
-  if (prev && reply.reactions[prev] > 0) reply.reactions[prev] -= 1;
-  if (prev === key) delete state.replyReactions[reply.id];
-  else {
-    reply.reactions[key] = (reply.reactions[key] || 0) + 1;
-    state.replyReactions[reply.id] = key;
-  }
-  saveState();
-}
-
-function bindScreenEvents() {
-  document.querySelectorAll("[data-wh-tab]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.warehouseFilter = btn.dataset.whTab;
-      saveState();
-      render();
-    });
-  });
-
-  document.querySelectorAll("[data-wh-folder]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.warehouseFolder = btn.dataset.whFolder;
-      saveState();
-      render();
-    });
-  });
-
-  document.querySelectorAll("[data-wh-cat]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.warehouseCategory = btn.dataset.whCat;
-      saveState();
-      render();
-    });
-  });
-
-  document.querySelectorAll("[data-wh-folder-edit]").forEach((btn) => {
-    btn.addEventListener("click", () => openMoveFolderModal(btn.dataset.whFolderEdit));
-  });
-
-  document.querySelectorAll("[data-wh-withdraw]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const id = btn.dataset.whWithdraw;
-      const idx = state.warehouse.findIndex((x) => x.id === id);
-      if (idx < 0) return;
-      const item = normalizeWarehouseItem(state.warehouse[idx], idx);
-      if (item.lockedAction && item.lockedAction !== "withdraw") return;
-
-      const within1Hour = Date.now() < new Date(item.withdrawDeadline).getTime();
-      const ord = state.escrowOrders.find((o) => o.id === item.orderId);
-
-      if (within1Hour && item.status === "In Warehouse") {
-        item.lockedAction = "withdraw";
-        item.status = "Withdrawn (Direct to Buyer)";
-        if (ord) {
-          ord.deliveryRoute = "Direct to Buyer";
-          ord.officialNote = "၁ နာရီအတွင်း ထုတ်ယူမည်နှိပ်သဖြင့် Delivery က ဝယ်သူထံ တိုက်ရိုက်ပို့မည်။";
-        }
-        alert("၁ နာရီအတွင်း ထုတ်ယူမည် နှိပ်ပြီးပါပြီ။ Delivery က ဝယ်သူထံ တိုက်ရိုက်ပို့ပေးပါမည်။");
-      } else {
-        item.lockedAction = "withdraw";
-        item.status = "Shipping from BMK Office";
-        if (ord) {
-          ord.deliveryRoute = "BMK Office -> Buyer";
-          ord.officialNote = "BMK ရုံးက Delivery အပ်ပြီး ဝယ်သူထံ ပို့ပေးနေပါသည်။";
-        }
-        alert("BMK ရုံးမှ Delivery အပ်ပြီး ဝယ်သူထံ ပို့ပေးပါမည်။");
-      }
-
-      state.warehouse[idx] = item;
-      saveState();
-      render();
-    });
-  });
-
-  document.querySelectorAll("[data-wh-resell]").forEach((btn) => {
-    btn.addEventListener("click", () => openResellModal(btn.dataset.whResell));
-  });
-
-  document.querySelectorAll("[data-wh-auction]").forEach((btn) => {
-    btn.addEventListener("click", () => openSingleAuctionModal(btn.dataset.whAuction));
-  });
-
-  document.querySelectorAll("[data-wh-box-add]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const id = btn.dataset.whBoxAdd;
-      const idx = state.warehouse.findIndex((x) => x.id === id);
-      if (idx < 0) return;
-      const item = normalizeWarehouseItem(state.warehouse[idx], idx);
-      if (item.lockedAction && item.lockedAction !== "box") return;
-
-      const draftIdx = state.boxDraftIds.indexOf(id);
-      if (draftIdx >= 0) {
-        state.boxDraftIds.splice(draftIdx, 1);
-        state.warehouse[idx] = { ...item, lockedAction: null };
-      } else {
-        state.boxDraftIds.push(id);
-        state.warehouse[idx] = { ...item, lockedAction: "box" };
-      }
-      saveState();
-      render();
-    });
-  });
-
-  const openBoxBtn = document.getElementById("openBoxAuctionBtn");
-  if (openBoxBtn) openBoxBtn.addEventListener("click", openBoxAuctionModal);
-
-  const clearBoxBtn = document.getElementById("clearBoxDraftBtn");
-  if (clearBoxBtn) {
-    clearBoxBtn.addEventListener("click", () => {
-      const ids = new Set(state.boxDraftIds);
-      state.warehouse = state.warehouse.map((raw, i) => {
-        const norm = normalizeWarehouseItem(raw, i);
-        return ids.has(norm.id) && norm.lockedAction === "box"
-          ? { ...norm, lockedAction: null }
-          : norm;
-      });
-      state.boxDraftIds = [];
-      saveState();
-      render();
-    });
-  }
-
-  document.querySelectorAll("[data-seller-handover]").forEach((btn) => {
-    btn.addEventListener("click", () => openSellerHandoverModal(btn.dataset.sellerHandover));
-  });
-
-  document.querySelectorAll("[data-bmk-confirm]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const ord = state.escrowOrders.find((x) => x.id === btn.dataset.bmkConfirm);
-      if (!ord || ord.status !== "Pending Courier Verification") return;
-      if (releaseEscrowToSeller(ord, "BMK က အတည်ပြုလိုက်သဖြင့် ရောင်းသူထံ ငွေရောက်ရှိပြီးပါပြီ။")) {
-        saveState();
-        render();
-      }
-    });
-  });
-
-  document.querySelectorAll("[data-escrow-confirm]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const ord = state.escrowOrders.find((x) => x.id === btn.dataset.escrowConfirm);
-      if (releaseEscrowToSeller(ord, "ဝယ်သူလက်ခံအတည်ပြုသဖြင့် ရောင်းသူထံ ငွေလွှဲပြီးပါပြီ။")) {
-        saveState();
-        render();
-        alert("လက်ခံကြောင်း အတည်ပြုပြီးပါပြီ။ Escrow ငွေကို ရောင်းသူထံ လွှဲပေးလိုက်ပါပြီ။");
-      }
-    });
-  });
-
-  document.querySelectorAll("[data-escrow-complain]").forEach((btn) => {
-    btn.addEventListener("click", () => openComplaintModal(btn.dataset.escrowComplain));
-  });
-
-  document.querySelectorAll("[data-official-refund]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const ord = state.escrowOrders.find((x) => x.id === btn.dataset.officialRefund);
-      if (!ord || ord.status !== "Dispute Review") return;
-      state.escrowMMK = Math.max(0, state.escrowMMK - ord.price);
-      state.availableMMK += ord.price;
-      ord.status = "Refunded";
-      ord.officialNote = "Official ရုံးစစ်ဆေးချက်အရ ဝယ်သူထံ ငွေပြန်အမ်းပြီးပါပြီ။";
-      saveState();
-      render();
-    });
-  });
-
-  document.querySelectorAll("[data-official-release]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const ord = state.escrowOrders.find((x) => x.id === btn.dataset.officialRelease);
-      if (!ord || ord.status !== "Dispute Review") return;
-      if (releaseEscrowToSeller(ord, "Official ရုံးစစ်ဆေးချက်အရ ရောင်းသူထံ ငွေလွှဲပြီးပါပြီ။")) {
-        saveState();
-        render();
-      }
-    });
-  });
-
-  document.querySelectorAll("[data-bid-lot]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const lotId = btn.dataset.bidLot;
-      const lot = state.auctionLots.find((x) => x.id === lotId);
-      const input = document.querySelector(`.bid-lot-input[data-lot-id="${lotId}"]`);
-      const amount = Number(input && input.value);
-      if (!lot || !amount || amount <= lot.highestBid) {
-        alert(`လက်ရှိ လေလံဈေး (${formatMMK(lot ? lot.highestBid : 0)}) ထက် ပိုများတဲ့ ဈေးထည့်ပါ။`);
-        return;
-      }
-      if (state.availableMMK < amount) {
-        alert("Available balance မလုံလောက်ပါ။");
-        return;
-      }
-      const prevReserve = state.reservedMMK;
-      state.availableMMK = state.availableMMK + prevReserve - amount;
-      state.reservedMMK = amount;
-      lot.highestBid = amount;
-      lot.bids.push({ user: session.name || "Me", amount });
-      saveState();
-      render();
-    });
-  });
-
-  const openCreateBtn = document.getElementById("openCreatePostBtn");
-  if (openCreateBtn) openCreateBtn.addEventListener("click", openCreatePostModal);
-
-  const backSellerBtn = document.getElementById("backToFeedFromAccountBtn");
-  if (backSellerBtn) {
-    backSellerBtn.addEventListener("click", () => {
-      activeSellerAccount = null;
-      render();
-    });
-  }
-
-  const followBtn = document.getElementById("followSellerBtn");
-  if (followBtn && activeSellerAccount) {
-    followBtn.addEventListener("click", () => {
-      const idx = state.followedSellers.indexOf(activeSellerAccount);
-      if (idx >= 0) state.followedSellers.splice(idx, 1);
-      else state.followedSellers.push(activeSellerAccount);
-      saveState();
-      render();
-    });
-  }
-
-  const backBtn = document.getElementById("backToFeedBtn");
-  if (backBtn) {
-    backBtn.addEventListener("click", () => {
-      activePostThreadId = null;
-      activeReplyCommentId = null;
-      render();
-    });
-  }
-
-  const search = document.getElementById("searchInput");
-  if (search) {
-    search.addEventListener("input", (e) => {
-      state.search = e.target.value;
-      saveState();
-      render();
-      const restored = document.getElementById("searchInput");
-      if (restored) {
-        restored.focus();
-        restored.setSelectionRange(restored.value.length, restored.value.length);
-      }
-    });
-  }
-
-  document.querySelectorAll("[data-ftype]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.filterType = btn.dataset.ftype;
-      saveState();
-      render();
-    });
-  });
-
-  document.querySelectorAll("[data-open-seller]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      activeSellerAccount = btn.dataset.openSeller;
-      activePostThreadId = null;
-      window.scrollTo({ top: 0, behavior: "smooth" });
-      render();
-    });
-  });
-
-  document.querySelectorAll("[data-copy-video-link]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const link = btn.dataset.copyVideoLink;
-      try {
-        await navigator.clipboard.writeText(link);
-      } catch {}
-      alert(`Video link copy လုပ်ပြီးပါပြီ:\n${link}`);
-    });
-  });
-
-  document.querySelectorAll("[data-photo-url]").forEach((img) => {
-    img.addEventListener("click", () => openPhotoLightbox(img.dataset.photoUrl, img.dataset.photoName));
-  });
-
-  document.querySelectorAll("[data-toggle-picker]").forEach((btn) => {
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const pid = btn.dataset.togglePicker;
-      openReactionPostId = openReactionPostId === pid ? null : pid;
-      render();
-    });
-  });
-
-  document.querySelectorAll("[data-react-post]").forEach((btn) => {
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const pid = btn.dataset.reactPost;
-      const key = btn.dataset.reactKey;
-      const post = state.posts.find((p) => p.id === pid);
-      if (!post) return;
-      post.reactions = post.reactions || { like: 0, love: 0, haha: 0, angry: 0 };
-      const prevKey = state.userReactions[pid];
-      if (prevKey && post.reactions[prevKey] > 0) post.reactions[prevKey] -= 1;
-      if (prevKey === key) delete state.userReactions[pid];
-      else {
-        post.reactions[key] = (post.reactions[key] || 0) + 1;
-        state.userReactions[pid] = key;
-      }
-      openReactionPostId = null;
-      saveState();
-      render();
-    });
-  });
-
-  document.querySelectorAll("[data-comment-post]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const pid = btn.dataset.commentPost;
-      activePostThreadId = activePostThreadId === pid ? null : pid;
-      activeSellerAccount = null;
-      activeReplyCommentId = null;
-      render();
-    });
-  });
-
-  const addCommentBtn = document.getElementById("addCommentBtn");
-  if (addCommentBtn && activePostThreadId) {
-    addCommentBtn.addEventListener("click", () => {
-      const post = state.posts.find((p) => p.id === activePostThreadId);
-      const input = document.getElementById("commentInput");
-      const text = input && input.value.trim();
-      if (!post || !text) return;
-      post.comments = post.comments || [];
-      post.comments.push({
-        id: `c_${Date.now()}`,
-        author: session.name || "Me",
-        time: "Just now",
-        text,
-        reactions: { like: 0, love: 0, haha: 0, angry: 0 },
-        replies: []
-      });
-      saveState();
-      render();
-    });
-  }
-
-  document.querySelectorAll("[data-comment-react]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const post = state.posts.find((p) => p.id === activePostThreadId);
-      if (!post) return;
-      const [cid, key] = btn.dataset.commentReact.split(":");
-      const comment = (post.comments || []).find((x) => x.id === cid);
-      if (!comment) return;
-      toggleCommentReaction(comment, key);
-      render();
-    });
-  });
-
-  document.querySelectorAll("[data-reply-react]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const post = state.posts.find((p) => p.id === activePostThreadId);
-      if (!post) return;
-      const [cid, rid, key] = btn.dataset.replyReact.split(":");
-      const comment = (post.comments || []).find((x) => x.id === cid);
-      const reply = comment && (comment.replies || []).find((x) => x.id === rid);
-      if (!reply) return;
-      toggleReplyReaction(reply, key);
-      render();
-    });
-  });
-
-  document.querySelectorAll("[data-toggle-reply]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const cid = btn.dataset.toggleReply;
-      activeReplyCommentId = activeReplyCommentId === cid ? null : cid;
-      render();
-    });
-  });
-
-  document.querySelectorAll("[data-send-reply]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const post = state.posts.find((p) => p.id === activePostThreadId);
-      if (!post) return;
-      const cid = btn.dataset.sendReply;
-      const input = document.getElementById(`replyInput-${cid}`);
-      const text = input && input.value.trim();
-      if (!text) return;
-      const comment = (post.comments || []).find((x) => x.id === cid);
-      if (!comment) return;
-      comment.replies = comment.replies || [];
-      comment.replies.push({
-        id: `r_${Date.now()}`,
-        author: session.name || "Me",
-        time: "Just now",
-        text,
-        reactions: { like: 0, love: 0, haha: 0, angry: 0 }
-      });
-      activeReplyCommentId = null;
-      saveState();
-      render();
-    });
-  });
-
-  document.querySelectorAll("[data-share-post]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const post = state.posts.find((p) => p.id === btn.dataset.sharePost);
-      if (!post) return;
-      post.shares = (post.shares || 0) + 1;
-      saveState();
-      try {
-        await navigator.clipboard.writeText(`${window.location.origin}${window.location.pathname}#post-${post.id}`);
-      } catch {}
-      render();
-      alert("Share link copy လုပ်ပြီးပါပြီ!");
-    });
-  });
-
-  document.querySelectorAll("[data-save-post]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const pid = btn.dataset.savePost;
-      const idx = state.savedIds.indexOf(pid);
-      if (idx >= 0) state.savedIds.splice(idx, 1);
-      else state.savedIds.unshift(pid);
-      saveState();
-      render();
-    });
-  });
-
-  document.querySelectorAll("[data-buy-post]").forEach((btn) => {
-    btn.addEventListener("click", () => openBuyConfirmModal(btn.dataset.buyPost));
-  });
-
-  const bidBtn = document.getElementById("bidBtn");
-  if (bidBtn) {
-    bidBtn.addEventListener("click", () => {
-      const amount = Number(document.getElementById("bidInput").value);
-      if (!amount || amount <= (state.auction.highestBid || 0)) {
-        alert(`လက်ရှိ အမြင့်ဆုံး (${formatMMK(state.auction.highestBid || 0)}) ထက် ပိုများတဲ့ ဈေးထည့်ပါ။`);
-        return;
-      }
-      if (state.availableMMK < amount) {
-        alert("Available balance မလုံလောက်ပါ။");
-        return;
-      }
-      const prevReserve = state.reservedMMK;
-      state.availableMMK = state.availableMMK + prevReserve - amount;
-      state.reservedMMK = amount;
-      state.auction.highestBid = amount;
-      state.auction.bids = state.auction.bids || [];
-      state.auction.bids.push({ user: session.name || "Me", amount });
-      saveState();
-      render();
-    });
-  }
-
-  const sendChatBtn = document.getElementById("sendChatBtn");
-  if (sendChatBtn) {
-    sendChatBtn.addEventListener("click", () => {
-      const input = document.getElementById("chatInput");
-      const text = input.value.trim();
-      if (!text) return;
-      state.chats.push({ sender: "Me", text, me: true });
-      saveState();
-      render();
-    });
-  }
-
-  const logoutBtn = document.getElementById("logoutBtn");
-  if (logoutBtn) {
-    logoutBtn.addEventListener("click", () => {
-      localStorage.removeItem(SESSION_KEY);
-      window.location.href = "index.html";
-    });
-  }
-}
-
-function openUtilityModal(type) {
-  const modal = document.getElementById("utilityModal");
-  modal.querySelector(".modal-card").classList.remove("lightbox-card");
-  const title = document.getElementById("modalTitle");
-  const body = document.getElementById("modalBody");
-
-  if (type === "wallet") {
-    title.textContent = "Demo Wallet (MMK)";
-    body.innerHTML = `
-      <p class="muted">Demo wallet — virtual balance only.</p>
-      <div class="wallet-banner" style="margin-bottom:12px">
-        <div class="stat-box"><span class="muted">Available</span><strong>${formatMMK(state.availableMMK)}</strong></div>
-        <div class="stat-box"><span class="muted">Escrow</span><strong>${formatMMK(state.escrowMMK)}</strong></div>
-        <div class="stat-box"><span class="muted">Seller Wallet</span><strong>${formatMMK(state.sellerWalletMMK)}</strong></div>
-      </div>
-      <div class="muted" style="margin-bottom:12px">BMK 0.1% Fee Collected: <strong>${formatMMK(state.bmkPlatformFeeMMK)}</strong></div>
-      <button type="button" id="topupBtn" class="btn btn-primary" style="width:100%">Top up +10,000 MMK</button>
-    `;
-    document.getElementById("topupBtn").onclick = () => {
-      state.availableMMK += 10000;
-      saveState();
-      openUtilityModal("wallet");
-      render();
-    };
-  } else if (type === "notifications") {
-    title.textContent = "Notifications";
-    (state.notifications || []).forEach((n) => (n.unread = false));
-    saveState();
-    applyShellPrefs();
-    body.innerHTML =
-      (state.notifications || [])
-        .map((n) => `<div class="chat-bubble">${escapeHtml(n.text)}</div>`)
-        .join("") || `<div class="muted">Notification မရှိပါ။</div>`;
-  } else if (type === "settings") {
-    title.textContent = "Settings";
-    body.innerHTML = `
-      <div style="display:flex;flex-direction:column;gap:10px">
-        <button type="button" id="toggleDarkBtn" class="btn btn-outline">Dark Mode: ${state.dark ? "ON" : "OFF"}</button>
-        <button type="button" id="toggleLangBtn" class="btn btn-outline">Language: ${state.lang === "my" ? "မြန်မာ" : "English"}</button>
-      </div>
-    `;
-    document.getElementById("toggleDarkBtn").onclick = () => {
-      state.dark = !state.dark;
-      saveState();
-      openUtilityModal("settings");
-      render();
-    };
-    document.getElementById("toggleLangBtn").onclick = () => {
-      state.lang = state.lang === "my" ? "en" : "my";
-      saveState();
-      openUtilityModal("settings");
-      render();
-    };
-  }
-  modal.classList.remove("hidden");
-}
-
-setInterval(() => {
-  applyExpiredStorageFees(true);
-  processAutoReleases(true);
-  document.querySelectorAll("[data-countdown-id]").forEach((el) => {
-    const ord = state.escrowOrders.find((x) => x.id === el.dataset.countdownId);
-    if (ord && ord.autoReleaseAt) {
-      el.textContent = formatCountdown(ord.autoReleaseAt);
-    }
-  });
-}, 1000);
-
-window.addEventListener(
-  "scroll",
-  () => {
-    if (state.tab !== "home" || activePostThreadId || activeSellerAccount) return;
-    const currentY = window.scrollY;
-    const delta = currentY - lastScrollY;
-    const sticky = document.getElementById("searchSticky");
-    if (currentY <= 24) searchBarVisible = true;
-    else if (delta > 12) searchBarVisible = false;
-    else if (delta < -8) searchBarVisible = true;
-    if (sticky) sticky.classList.toggle("search-hidden", !searchBarVisible);
-    lastScrollY = currentY;
-  },
-  { passive: true }
-);
-
-document.addEventListener("click", () => {
-  if (openReactionPostId) {
-    openReactionPostId = null;
-    render();
-  }
-});
-
-document.querySelectorAll(".nav-item").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    state.tab = btn.dataset.tab;
-    activePostThreadId = null;
-    activeSellerAccount = null;
-    openReactionPostId = null;
-    searchBarVisible = true;
-    saveState();
-    render();
-  });
-});
-
-document.querySelectorAll("[data-open-modal]").forEach((btn) => {
-  btn.addEventListener("click", () => openUtilityModal(btn.dataset.openModal));
-});
-
-document.getElementById("closeModalBtn").addEventListener("click", () => {
-  const modal = document.getElementById("utilityModal");
-  modal.querySelector(".modal-card").classList.remove("lightbox-card");
-  modal.classList.add("hidden");
-});
-
-render();
+  document.getElementById("modalTitle
