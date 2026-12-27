@@ -60,6 +60,29 @@ const baseData =
         notifications: []
       };
 
+const defaultMessengerThreads = [
+  {
+    id: "thread_bmk_support",
+    name: "BMK Official Support",
+    role: "Escrow & Dispute Desk",
+    online: true,
+    unread: 1,
+    messages: [
+      { id: "m_1", sender: "BMK Official Support", text: "မင်္ဂလာပါ။ Escrow၊ Warehouse ၁ နာရီ rule နဲ့ Delivery အတွက် မေးမြန်းနိုင်ပါတယ်။", time: "Just now", me: false }
+    ]
+  },
+  {
+    id: "thread_delivery_hub",
+    name: "Exp Delivery Hub",
+    role: "Courier Dispatch",
+    online: true,
+    unread: 0,
+    messages: [
+      { id: "m_2", sender: "Exp Delivery Hub", text: "BMK ရုံးမှ ထုတ်ယူမည်နှိပ်ပြီးပါက Waybill အလိုလျောက် ထွက်လာပါမည်။", time: "10m ago", me: false }
+    ]
+  }
+];
+
 const defaultState = {
   lang: "my",
   dark: false,
@@ -107,6 +130,9 @@ const defaultState = {
     ...(baseData.auction || {})
   },
   chats: cloneData(baseData.chats || []),
+  messengerThreads: cloneData(defaultMessengerThreads),
+  activeChatThreadId: "",
+  chatSearch: "",
   notifications: cloneData(baseData.notifications || [])
 };
 
@@ -156,6 +182,35 @@ function normalizeLot(lot, index) {
   };
 }
 
+function normalizeMessengerThreads(threads, legacyChats) {
+  const list = Array.isArray(threads) && threads.length ? threads : cloneData(defaultMessengerThreads);
+  const normalized = list.map((t, idx) => ({
+    id: t.id || `thread_${idx}`,
+    name: t.name || "BMK Member",
+    role: t.role || "Marketplace",
+    online: t.online !== false,
+    unread: Number(t.unread || 0),
+    messages: Array.isArray(t.messages) ? t.messages : []
+  }));
+  if (Array.isArray(legacyChats) && legacyChats.length) {
+    const support = normalized[0];
+    const existingTexts = new Set(support.messages.map((m) => `${m.sender}|${m.text}`));
+    legacyChats.forEach((c, i) => {
+      const key = `${c.sender || "Me"}|${c.text || ""}`;
+      if (c.text && !existingTexts.has(key)) {
+        support.messages.push({
+          id: `legacy_${i}`,
+          sender: c.sender || "Me",
+          text: c.text,
+          time: c.time || "Earlier",
+          me: Boolean(c.me)
+        });
+      }
+    });
+  }
+  return normalized;
+}
+
 function loadState() {
   try {
     let raw = localStorage.getItem(STATE_KEY);
@@ -186,6 +241,9 @@ function loadState() {
     merged.soldArchive = Array.isArray(merged.soldArchive) ? merged.soldArchive : [];
     merged.escrowOrders = Array.isArray(merged.escrowOrders) ? merged.escrowOrders : [];
     merged.notifications = Array.isArray(merged.notifications) ? merged.notifications : [];
+    merged.messengerThreads = normalizeMessengerThreads(merged.messengerThreads, merged.chats);
+    merged.activeChatThreadId = merged.activeChatThreadId || "";
+    merged.chatSearch = merged.chatSearch || "";
     return merged;
   } catch {
     return cloneData(defaultState);
@@ -219,6 +277,39 @@ function pushNotification(text) {
     time: "Just now",
     unread: true
   });
+}
+
+function formatTimeShort(isoOrLabel) {
+  if (!isoOrLabel) return "Just now";
+  const d = new Date(isoOrLabel);
+  if (Number.isNaN(d.getTime())) return String(isoOrLabel);
+  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+function ensureThreadForPeer(peerName, role = "Seller") {
+  const cleanName = (peerName || "BMK Seller").trim();
+  const id = `thread_${cleanName.toLowerCase().replace(/[^a-z0-9]+/g, "_")}`;
+  let thread = state.messengerThreads.find((t) => t.id === id || t.name === cleanName);
+  if (!thread) {
+    thread = {
+      id,
+      name: cleanName,
+      role,
+      online: true,
+      unread: 0,
+      messages: [
+        {
+          id: `m_init_${Date.now()}`,
+          sender: cleanName,
+          text: `${cleanName} နှင့် စကားပြောခန်း စတင်ပါပြီ။`,
+          time: formatTimeShort(new Date().toISOString()),
+          me: false
+        }
+      ]
+    };
+    state.messengerThreads.unshift(thread);
+  }
+  return thread;
 }
 
 function formatDateLabel(iso) {
@@ -628,7 +719,7 @@ function applyShellPrefs() {
     warehouse: state.lang === "my" ? "သိုလှောင်ရုံ" : "Warehouse",
     delivery: state.lang === "my" ? "Delivery Services" : "Delivery Services",
     auction: state.lang === "my" ? "လေလံဈေးကွက်" : "Auction",
-    chat: state.lang === "my" ? "စကားပြောရန်" : "Chat",
+    chat: state.lang === "my" ? "Messenger" : "Messenger",
     account: state.lang === "my" ? "အကောင့်" : "Account"
   };
   const headerTitle = document.getElementById("headerTitle");
@@ -845,9 +936,12 @@ function renderSellerAccountPage(sellerName) {
         </div>
       </div>
       <p style="font-size:13px;margin:0 0 12px">${escapeHtml(info.bio)}</p>
-      <button type="button" id="followSellerBtn" class="btn ${isFollowed ? "btn-outline" : "btn-accent"}">
-        ${isFollowed ? "Following ✓" : "+ Follow"}
-      </button>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button type="button" id="followSellerBtn" class="btn ${isFollowed ? "btn-outline" : "btn-accent"}">
+          ${isFollowed ? "Following ✓" : "+ Follow"}
+        </button>
+        <button type="button" class="btn btn-primary" data-message-seller="${escapeHtml(sellerName)}">💬 Message</button>
+      </div>
     </div>
 
     <div class="card">
@@ -1298,14 +1392,112 @@ function renderAuction() {
 }
 
 function renderChat() {
+  const q = (state.chatSearch || "").trim().toLowerCase();
+  const threads = (state.messengerThreads || []).filter((t) => {
+    if (!q) return true;
+    const last = t.messages[t.messages.length - 1]?.text || "";
+    return t.name.toLowerCase().includes(q) || t.role.toLowerCase().includes(q) || last.toLowerCase().includes(q);
+  });
+
+  const activeThread = state.messengerThreads.find((t) => t.id === state.activeChatThreadId);
+
+  if (activeThread) {
+    const info = getSellerInfo(activeThread.name);
+    const messagesHtml = activeThread.messages.length
+      ? activeThread.messages
+          .map(
+            (m) => `
+          <div style="display:flex;flex-direction:column;align-items:${m.me ? "flex-end" : "flex-start"};margin-bottom:8px">
+            <div class="chat-bubble ${m.me ? "me" : ""}" style="max-width:82%;margin-bottom:2px">
+              ${m.me ? "" : `<strong>${escapeHtml(m.sender)}:</strong> `}${escapeHtml(m.text)}
+            </div>
+            <span class="muted" style="font-size:11px">${escapeHtml(m.time || "Just now")}</span>
+          </div>
+        `
+          )
+          .join("")
+      : `<div class="muted">စာစတင်ပို့လိုက်ပါ။</div>`;
+
+    return `
+      <div class="card" style="padding:10px 12px">
+        <div class="card-row">
+          <div style="display:flex;align-items:center;gap:10px">
+            <button type="button" id="backToInboxBtn" class="btn btn-outline">← Inbox</button>
+            <img class="avatar-img" src="${escapeHtml(info.avatarUrl)}" alt="${escapeHtml(activeThread.name)}" />
+            <div>
+              <strong>${escapeHtml(activeThread.name)}</strong>
+              <div class="muted">${activeThread.online ? "🟢 Active now" : "Offline"} · ${escapeHtml(activeThread.role)}</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card" id="messengerThreadBody" style="max-height:52vh;overflow-y:auto">
+        ${messagesHtml}
+      </div>
+
+      <div class="card" style="padding:10px">
+        <div class="chips" style="margin-bottom:8px">
+          <button type="button" class="chip" data-quick-msg="ပစ္စည်းလက်ကျန် ရှိပါသလား။">ပစ္စည်းလက်ကျန်?</button>
+          <button type="button" class="chip" data-quick-msg="Escrow နဲ့ ဝယ်လို့ရလား။">Escrow ဝယ်မည်</button>
+          <button type="button" class="chip" data-quick-msg="Delivery Waybill အခြေအနေ ပြောပြပါ။">Waybill စစ်မည်</button>
+        </div>
+        <div style="display:flex;gap:8px">
+          <input id="chatInput" class="input" style="margin-bottom:0" placeholder="Aa · Message ရိုက်ပါ..." autocomplete="off" />
+          <button type="button" id="sendChatBtn" class="btn btn-accent">Send</button>
+        </div>
+      </div>
+    `;
+  }
+
+  const quickPeers = [...new Set(state.posts.map((p) => p.seller).filter(Boolean))].slice(0, 5);
+
   return `
     <div class="card">
-      ${(state.chats || []).map((m) => `<div class="chat-bubble ${m.me ? "me" : ""}"><strong>${escapeHtml(m.sender)}:</strong> ${escapeHtml(m.text)}</div>`).join("")}
-      <div style="display:flex;gap:8px;margin-top:10px">
-        <input id="chatInput" class="input" style="margin-bottom:0" placeholder="Type a message..." />
-        <button type="button" id="sendChatBtn" class="btn btn-accent">Send</button>
+      <div class="card-row" style="margin-bottom:8px">
+        <h3 style="margin:0">💬 Chats</h3>
+        <span class="muted">${state.messengerThreads.length} Threads</span>
       </div>
+      <input id="chatSearchInput" class="input" style="margin-bottom:0" placeholder="Messenger ထဲတွင် ရှာရန်..." value="${escapeHtml(state.chatSearch || "")}" />
+      ${
+        quickPeers.length
+          ? `
+            <div class="chips" style="margin-top:10px;margin-bottom:0">
+              ${quickPeers.map((peer) => `<button type="button" class="chip" data-open-thread-peer="${escapeHtml(peer)}">💬 ${escapeHtml(peer)}</button>`).join("")}
+            </div>
+          `
+          : ""
+      }
     </div>
+
+    ${
+      threads.length
+        ? threads
+            .map((t) => {
+              const info = getSellerInfo(t.name);
+              const lastMsg = t.messages[t.messages.length - 1];
+              return `
+                <article class="card card-row" data-open-thread="${escapeHtml(t.id)}" style="cursor:pointer">
+                  <div style="position:relative">
+                    <img class="avatar-img lg" src="${escapeHtml(info.avatarUrl)}" alt="${escapeHtml(t.name)}" />
+                    ${t.online ? `<span style="position:absolute;right:0;bottom:0;width:11px;height:11px;border-radius:50%;background:#16a34a;border:2px solid #fff"></span>` : ""}
+                  </div>
+                  <div style="flex:1;min-width:0">
+                    <div class="card-row">
+                      <strong>${escapeHtml(t.name)}</strong>
+                      <span class="muted" style="font-size:11px">${escapeHtml(lastMsg?.time || "")}</span>
+                    </div>
+                    <div class="muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px">
+                      ${lastMsg ? `${lastMsg.me ? "You: " : ""}${escapeHtml(lastMsg.text)}` : escapeHtml(t.role)}
+                    </div>
+                  </div>
+                  ${t.unread > 0 ? `<span class="status-badge done">${t.unread}</span>` : ""}
+                </article>
+              `;
+            })
+            .join("")
+        : `<div class="card muted">Chat မတွေ့ပါ။</div>`
+    }
   `;
 }
 
@@ -1388,6 +1580,8 @@ function render() {
   };
   container.innerHTML = (views[state.tab] || renderHome)();
   bindScreenEvents();
+  const threadBody = document.getElementById("messengerThreadBody");
+  if (threadBody) threadBody.scrollTop = threadBody.scrollHeight;
 }
 
 function checkVideoDuration(url) {
@@ -2086,6 +2280,25 @@ function toggleReplyReaction(reply, key) {
   saveState();
 }
 
+function sendMessageToActiveThread(rawText) {
+  const text = (rawText || "").trim();
+  if (!text) return;
+  const thread = state.messengerThreads.find((t) => t.id === state.activeChatThreadId);
+  if (!thread) return;
+  const nowLabel = formatTimeShort(new Date().toISOString());
+  thread.messages.push({
+    id: `m_${Date.now()}`,
+    sender: session.name || "Me",
+    text,
+    time: nowLabel,
+    me: true
+  });
+  thread.unread = 0;
+  state.chats.push({ sender: "Me", text, me: true });
+  saveState();
+  render();
+}
+
 function bindScreenEvents() {
   document.querySelectorAll("#editAccountAddressBtn").forEach((btn) => {
     btn.addEventListener("click", () => openAddressModal());
@@ -2278,6 +2491,18 @@ function bindScreenEvents() {
       render();
     });
   }
+
+  document.querySelectorAll("[data-message-seller]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const thread = ensureThreadForPeer(btn.dataset.messageSeller, "Seller");
+      state.activeChatThreadId = thread.id;
+      thread.unread = 0;
+      activeSellerAccount = null;
+      state.tab = "chat";
+      saveState();
+      render();
+    });
+  });
 
   const backBtn = document.getElementById("backToFeedBtn");
   if (backBtn) {
@@ -2490,15 +2715,63 @@ function bindScreenEvents() {
     });
   }
 
-  const sendChatBtn = document.getElementById("sendChatBtn");
-  if (sendChatBtn) {
-    sendChatBtn.addEventListener("click", () => {
-      const input = document.getElementById("chatInput");
-      const text = input.value.trim();
-      if (!text) return;
-      state.chats.push({ sender: "Me", text, me: true });
+  const chatSearchInput = document.getElementById("chatSearchInput");
+  if (chatSearchInput) {
+    chatSearchInput.addEventListener("input", (e) => {
+      state.chatSearch = e.target.value;
       saveState();
       render();
+      const restored = document.getElementById("chatSearchInput");
+      if (restored) {
+        restored.focus();
+        restored.setSelectionRange(restored.value.length, restored.value.length);
+      }
+    });
+  }
+
+  document.querySelectorAll("[data-open-thread]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const thread = state.messengerThreads.find((t) => t.id === el.dataset.openThread);
+      if (!thread) return;
+      thread.unread = 0;
+      state.activeChatThreadId = thread.id;
+      saveState();
+      render();
+    });
+  });
+
+  document.querySelectorAll("[data-open-thread-peer]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const thread = ensureThreadForPeer(btn.dataset.openThreadPeer, "Seller");
+      thread.unread = 0;
+      state.activeChatThreadId = thread.id;
+      saveState();
+      render();
+    });
+  });
+
+  const backToInboxBtn = document.getElementById("backToInboxBtn");
+  if (backToInboxBtn) {
+    backToInboxBtn.addEventListener("click", () => {
+      state.activeChatThreadId = "";
+      saveState();
+      render();
+    });
+  }
+
+  document.querySelectorAll("[data-quick-msg]").forEach((btn) => {
+    btn.addEventListener("click", () => sendMessageToActiveThread(btn.dataset.quickMsg));
+  });
+
+  const sendChatBtn = document.getElementById("sendChatBtn");
+  const chatInput = document.getElementById("chatInput");
+  if (sendChatBtn && chatInput) {
+    sendChatBtn.addEventListener("click", () => sendMessageToActiveThread(chatInput.value));
+    chatInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        sendMessageToActiveThread(chatInput.value);
+      }
     });
   }
 
