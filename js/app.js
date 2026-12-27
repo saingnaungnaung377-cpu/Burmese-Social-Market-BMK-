@@ -13,7 +13,13 @@ const MAX_VIDEO_SECONDS = 180;
 const AUTO_RELEASE_MS = 3 * 60 * 60 * 1000;
 const WITHDRAW_WINDOW_MS = 60 * 60 * 1000;
 const AUCTION_DURATION_MS = 24 * 60 * 60 * 1000;
-const FEE_RATE = 0.001; // 0.1%
+const FEE_RATE = 0.001;
+
+const BMK_OFFICE_ORIGIN = {
+  hub: "BMK Official Office",
+  address: "No. 48, Pyay Road, Hlaing Township, Yangon",
+  phone: "09-400000000"
+};
 
 const session = JSON.parse(localStorage.getItem(SESSION_KEY) || "null");
 if (!session) {
@@ -69,6 +75,14 @@ const defaultState = {
   sellerWalletMMK: 0,
   bmkPlatformFeeMMK: 0,
   bankPin: "123456",
+  userAddress: {
+    recipientName: "",
+    phone: "",
+    city: "Yangon",
+    township: "",
+    streetAddress: "",
+    note: ""
+  },
   sellers: cloneData(baseData.sellers || {}),
   posts: cloneData(baseData.posts || []),
   soldArchive: [],
@@ -117,7 +131,9 @@ function normalizeWarehouseItem(item, index) {
     purchasedAt,
     withdrawDeadline: deadline,
     storageFeeApplied: Boolean(item.storageFeeApplied),
-    storageFeeMMK: Number(item.storageFeeMMK || 0)
+    storageFeeMMK: Number(item.storageFeeMMK || 0),
+    deliveryAddress: item.deliveryAddress || null,
+    trackingCode: item.trackingCode || ""
   };
 }
 
@@ -154,6 +170,7 @@ function loadState() {
     }
     const saved = JSON.parse(raw || "{}");
     const merged = { ...cloneData(defaultState), ...saved };
+    merged.userAddress = { ...cloneData(defaultState.userAddress), ...(saved.userAddress || {}) };
     merged.warehouse = (merged.warehouse || []).map(normalizeWarehouseItem);
     merged.auctionLots = (merged.auctionLots || []).map(normalizeLot);
     merged.auction = normalizeLot(
@@ -231,6 +248,30 @@ function escapeHtml(text) {
     .replace(/"/g, "&quot;");
 }
 
+function getNormalizedAddress() {
+  const addr = state.userAddress || {};
+  return {
+    recipientName: addr.recipientName || session.name || "",
+    phone: addr.phone || "",
+    city: addr.city || "Yangon",
+    township: addr.township || "",
+    streetAddress: addr.streetAddress || "",
+    note: addr.note || ""
+  };
+}
+
+function formatAddressLine(addr) {
+  if (!addr || !addr.streetAddress) return "လိပ်စာ မထည့်ရသေးပါ";
+  const parts = [
+    addr.recipientName,
+    addr.phone,
+    addr.streetAddress,
+    addr.township,
+    addr.city
+  ].filter(Boolean);
+  return parts.join(" · ");
+}
+
 function getSellerInfo(name) {
   return (
     state.sellers[name] || {
@@ -270,6 +311,56 @@ function releaseEscrowToSeller(ord, noteText) {
   return true;
 }
 
+function createAutoDeliveryOrder(item, addr, routeType) {
+  const nowMs = Date.now();
+  const isFromOffice = routeType === "BMK_OFFICE_TO_BUYER";
+  const existingOrd = state.escrowOrders.find((o) => o.id === item.orderId);
+  const orderId = existingOrd ? existingOrd.id : `dlv_${nowMs}`;
+  const waybill = `EXP-AUTO-${String(nowMs).slice(-6)}`;
+
+  const payload = {
+    id: orderId,
+    postId: item.id,
+    buyer: session.name || "Demo Member",
+    seller: item.seller || "BMK Seller",
+    title: item.title,
+    price: Number(item.price || 0),
+    emoji: item.emoji || "📦",
+    category: item.category || "Warehouse",
+    routeType,
+    pickupLabel: isFromOffice
+      ? `${BMK_OFFICE_ORIGIN.hub} (${BMK_OFFICE_ORIGIN.address})`
+      : `${item.seller || "Seller"} Pickup (${item.city || "Myanmar"})`,
+    dropoffLabel: formatAddressLine(addr),
+    deliveryAddress: { ...addr },
+    deliveryRoute: isFromOffice ? "BMK Office -> Buyer" : "Direct to Buyer",
+    courier: "Exp Delivery (Auto)",
+    trackingCode: waybill,
+    handoverProofUrl: existingOrd?.handoverProofUrl || "",
+    status: "Auto-Dispatched (Pending Courier)",
+    dispatchedAt: new Date(nowMs).toISOString(),
+    handoverAt: new Date(nowMs).toISOString(),
+    deliveredAt: null,
+    autoReleaseAt: null,
+    complaintReason: "",
+    officialNote: isFromOffice
+      ? `BMK ရုံးမှ အလိုလျောက် Delivery အပ်ပြီးပါပြီ (${waybill})။`
+      : `၁ နာရီအတွင်း ထုတ်ယူသဖြင့် ဝယ်သူလိပ်စာသို့ တိုက်ရိုက်ပို့ရန် Delivery အပ်ပြီးပါပြီ (${waybill})။`,
+    createdAt: existingOrd?.createdAt || new Date(nowMs).toISOString()
+  };
+
+  if (existingOrd) {
+    Object.assign(existingOrd, payload);
+  } else {
+    state.escrowOrders.unshift(payload);
+  }
+
+  pushNotification(
+    `🚚 Auto Delivery Dispatched: "${item.title}" (${waybill}) — ${payload.pickupLabel} → ${payload.dropoffLabel}`
+  );
+  return payload;
+}
+
 function settleAuctionLot(lot, isFeatured = false) {
   if (!lot || lot.status === "Settled") return false;
   const me = session.name || "Demo Member";
@@ -287,6 +378,7 @@ function settleAuctionLot(lot, isFeatured = false) {
   const withdrawDeadline = new Date(nowMs + WITHDRAW_WINDOW_MS).toISOString();
   const orderId = `auc_esc_${nowMs}`;
   const title = lot.title || lot.item || "Auction Item";
+  const savedAddr = getNormalizedAddress();
 
   if (winner === me) {
     state.reservedMMK = Math.max(0, state.reservedMMK - finalAmount);
@@ -302,6 +394,9 @@ function settleAuctionLot(lot, isFeatured = false) {
     price: finalAmount,
     emoji: lot.mode === "box" ? "📦" : "🔨",
     category: "Auction",
+    pickupLabel: `${lot.seller || "BMK Official"} Pickup`,
+    dropoffLabel: formatAddressLine(savedAddr),
+    deliveryAddress: { ...savedAddr },
     deliveryRoute: "BMK Office",
     courier: "",
     trackingCode: "",
@@ -446,6 +541,7 @@ function applyExpiredStorageFees(shouldRender = false) {
       const ord = state.escrowOrders.find((o) => o.id === item.orderId);
       if (ord && ord.status === "Escrow Held") {
         ord.deliveryRoute = "BMK Office";
+        ord.pickupLabel = `${BMK_OFFICE_ORIGIN.hub} (${BMK_OFFICE_ORIGIN.address})`;
         ord.officialNote = "၁ နာရီအတွင်း ထုတ်ယူမည် မနှိပ်သဖြင့် Delivery က BMK ရုံးသို့ ပို့ရမည်။";
       }
 
@@ -613,57 +709,74 @@ function renderPostCard(p, options = {}) {
           <button type="button" id="addCommentBtn" class="btn btn-accent">Post</button>
         </div>
         <div id="commentList">
-          ${(p.comments || []).map((c) => {
-            const cr = c.reactions || { like: 0, love: 0, haha: 0, angry: 0 };
-            const myCr = state.commentReactions[c.id];
-            const repliesHtml = (c.replies || []).map((rItem) => {
-              const rr = rItem.reactions || { like: 0, love: 0, haha: 0, angry: 0 };
-              const myRr = state.replyReactions[rItem.id];
-              return `
-                <div class="reply-item">
-                  <div class="comment-head">
-                    <strong>${escapeHtml(rItem.author)}</strong>
-                    <span class="muted">${escapeHtml(rItem.time || "now")}</span>
-                  </div>
-                  <div class="comment-body">${escapeHtml(rItem.text)}</div>
-                  <div class="comment-actions">
-                    ${Object.entries(REACTIONS).map(([k, m]) => `
-                      <button type="button" class="mini-react-btn ${myRr === k ? "active" : ""}" data-reply-react="${c.id}:${rItem.id}:${k}">
-                        ${m.icon} ${rr[k] || 0}
-                      </button>
-                    `).join("")}
-                  </div>
-                </div>
-              `;
-            }).join("");
+          ${
+            (p.comments || [])
+              .map((c) => {
+                const cr = c.reactions || { like: 0, love: 0, haha: 0, angry: 0 };
+                const myCr = state.commentReactions[c.id];
+                const repliesHtml = (c.replies || [])
+                  .map((rItem) => {
+                    const rr = rItem.reactions || { like: 0, love: 0, haha: 0, angry: 0 };
+                    const myRr = state.replyReactions[rItem.id];
+                    return `
+                      <div class="reply-item">
+                        <div class="comment-head">
+                          <strong>${escapeHtml(rItem.author)}</strong>
+                          <span class="muted">${escapeHtml(rItem.time || "now")}</span>
+                        </div>
+                        <div class="comment-body">${escapeHtml(rItem.text)}</div>
+                        <div class="comment-actions">
+                          ${Object.entries(REACTIONS)
+                            .map(
+                              ([k, m]) => `
+                            <button type="button" class="mini-react-btn ${myRr === k ? "active" : ""}" data-reply-react="${c.id}:${rItem.id}:${k}">
+                              ${m.icon} ${rr[k] || 0}
+                            </button>
+                          `
+                            )
+                            .join("")}
+                        </div>
+                      </div>
+                    `;
+                  })
+                  .join("");
 
-            const replyBoxHtml = activeReplyCommentId === c.id ? `
-              <div style="display:flex;gap:6px;margin-top:8px">
-                <input id="replyInput-${c.id}" class="input" style="margin-bottom:0" placeholder="Reply ရေးရန်..." />
-                <button type="button" class="btn btn-accent" data-send-reply="${c.id}">Reply</button>
-              </div>
-            ` : "";
+                const replyBoxHtml =
+                  activeReplyCommentId === c.id
+                    ? `
+                      <div style="display:flex;gap:6px;margin-top:8px">
+                        <input id="replyInput-${c.id}" class="input" style="margin-bottom:0" placeholder="Reply ရေးရန်..." />
+                        <button type="button" class="btn btn-accent" data-send-reply="${c.id}">Reply</button>
+                      </div>
+                    `
+                    : "";
 
-            return `
-              <div class="comment-item">
-                <div class="comment-head">
-                  <strong>${escapeHtml(c.author)}</strong>
-                  <span class="muted">${escapeHtml(c.time || "now")}</span>
-                </div>
-                <div class="comment-body">${escapeHtml(c.text)}</div>
-                <div class="comment-actions">
-                  ${Object.entries(REACTIONS).map(([k, m]) => `
-                    <button type="button" class="mini-react-btn ${myCr === k ? "active" : ""}" data-comment-react="${c.id}:${k}">
-                      ${m.icon} ${cr[k] || 0}
-                    </button>
-                  `).join("")}
-                  <button type="button" class="mini-react-btn" data-toggle-reply="${c.id}">↩ Reply</button>
-                </div>
-                <div class="reply-list">${repliesHtml}</div>
-                ${replyBoxHtml}
-              </div>
-            `;
-          }).join("") || `<p class="muted">Comment မရှိသေးပါ။</p>`}
+                return `
+                  <div class="comment-item">
+                    <div class="comment-head">
+                      <strong>${escapeHtml(c.author)}</strong>
+                      <span class="muted">${escapeHtml(c.time || "now")}</span>
+                    </div>
+                    <div class="comment-body">${escapeHtml(c.text)}</div>
+                    <div class="comment-actions">
+                      ${Object.entries(REACTIONS)
+                        .map(
+                          ([k, m]) => `
+                        <button type="button" class="mini-react-btn ${myCr === k ? "active" : ""}" data-comment-react="${c.id}:${k}">
+                          ${m.icon} ${cr[k] || 0}
+                        </button>
+                      `
+                        )
+                        .join("")}
+                      <button type="button" class="mini-react-btn" data-toggle-reply="${c.id}">↩ Reply</button>
+                    </div>
+                    <div class="reply-list">${repliesHtml}</div>
+                    ${replyBoxHtml}
+                  </div>
+                `;
+              })
+              .join("") || `<p class="muted">Comment မရှိသေးပါ။</p>`
+          }
         </div>
       </div>
     `
@@ -689,9 +802,13 @@ function renderPostCard(p, options = {}) {
       <div class="fb-actions">
         <div class="reaction-picker-wrap">
           <div class="reaction-picker ${openReactionPostId === p.id ? "open" : ""}">
-            ${Object.entries(REACTIONS).map(([key, meta]) => `
+            ${Object.entries(REACTIONS)
+              .map(
+                ([key, meta]) => `
               <button type="button" class="reaction-opt" data-react-post="${p.id}" data-react-key="${key}" title="${meta.labelEn}">${meta.icon}</button>
-            `).join("")}
+            `
+              )
+              .join("")}
           </div>
           <button type="button" class="fb-action-btn ${myReaction ? "active" : ""}" data-toggle-picker="${p.id}" style="width:100%">
             ${activeMeta.icon} ${myReaction ? (state.lang === "my" ? activeMeta.labelMy : activeMeta.labelEn) : "Like"}
@@ -824,6 +941,8 @@ function renderWarehouse() {
 
   const totalSpent = visibleItems.reduce((sum, i) => sum + Number(i.price || 0), 0);
   const boxDraftCount = state.boxDraftIds.filter((id) => visibleItems.some((i) => i.id === id)).length;
+  const savedAddr = getNormalizedAddress();
+  const hasSavedAddr = Boolean(savedAddr.recipientName && savedAddr.phone && savedAddr.streetAddress);
 
   const filterTabs = [
     { key: "auto", label: "Auto / Folder" },
@@ -853,7 +972,11 @@ function renderWarehouse() {
     <div class="card box-draft-banner">
       <strong>⚠️ Warehouse ထိန်းသိမ်းခ & ၁ နာရီ စည်းမျဉ်း</strong>
       <div class="muted" style="margin-top:4px;line-height:1.5">
-        ဝယ်ပြီး <strong>၁ နာရီအတွင်း</strong> "ပစ္စည်းထုတ်ယူမည်" ကို နှိပ်မှ Delivery က ဝယ်သူထံ တိုက်ရိုက်ပို့မည်။ ကျော်သွားပါက (သို့မဟုတ် တခြားခလုတ်နှိပ်/မနှိပ်ပါက) Delivery က <strong>BMK ရုံးသို့ ပို့မည်</strong>ဖြစ်ပြီး ထိန်းသိမ်းခအဖြစ် ဝယ်သူထံမှ ပစ္စည်းတန်ဖိုး၏ <strong>0.1%</strong> ကို ဖြတ်တောက်ပါမည်။
+        ဝယ်ပြီး <strong>၁ နာရီအတွင်း</strong> "ထုတ်ယူမည်" ကို နှိပ်မှ ဝယ်သူလိပ်စာသို့ တိုက်ရိုက်ပို့မည်။ ကျော်သွားပါက Delivery က <strong>BMK ရုံးသို့ ပို့မည်</strong>ဖြစ်ပြီး ထိန်းသိမ်းခအဖြစ် <strong>0.1%</strong> ဖြတ်တောက်ပါမည်။ BMK ရုံးမှ ထုတ်ယူမည်နှိပ်ပါက Delivery အလိုလျောက် အပ်ပေးပါမည်။
+      </div>
+      <div style="margin-top:8px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+        <span class="muted">📍 Saved Address: ${escapeHtml(hasSavedAddr ? formatAddressLine(savedAddr) : "မထည့်ရသေးပါ")}</span>
+        <button type="button" id="editAccountAddressBtn" class="mini-react-btn active">✏️ ${hasSavedAddr ? "Edit Address" : "Add Address"}</button>
       </div>
     </div>
   `;
@@ -894,10 +1017,10 @@ function renderWarehouse() {
             const within1Hour = Date.now() < new Date(item.withdrawDeadline).getTime() && !lock;
             const withdrawLabel =
               item.status === "Stored at BMK Office"
-                ? "1. BMK ရုံးမှ ထုတ်ယူမယ်"
+                ? "1. BMK ရုံးမှ ထုတ်ယူမည် (Auto Delivery)"
                 : within1Hour
-                  ? `1. ထုတ်ယူမယ် (${formatCountdown(item.withdrawDeadline)})`
-                  : "1. ထုတ်ယူမယ် (BMK ရုံးမှပို့မည်)";
+                  ? `1. ထုတ်ယူမည် (${formatCountdown(item.withdrawDeadline)})`
+                  : "1. ထုတ်ယူမည် (BMK ရုံးမှပို့မည်)";
 
             return `
             <article class="card card-row">
@@ -906,9 +1029,10 @@ function renderWarehouse() {
                 <strong>${escapeHtml(item.title)}</strong>
                 <div class="price">ဝယ်ရင်း: ${formatMMK(item.price)}</div>
                 <div class="warehouse-item-meta">
-                  <span class="status-badge ${item.status === "Withdrawn" || item.status === "Shipping from BMK Office" ? "done" : item.status === "Stored at BMK Office" ? "courier" : ""}">${escapeHtml(item.status)}</span>
+                  <span class="status-badge ${item.status.includes("Dispatched") || item.status === "Withdrawn" ? "done" : item.status === "Stored at BMK Office" ? "courier" : ""}">${escapeHtml(item.status)}</span>
                   <span class="type-pill">${escapeHtml(item.category)}</span>
                   <span class="type-pill">${item.folder ? `📁 ${escapeHtml(item.folder)}` : "Auto Category"}</span>
+                  ${item.trackingCode ? `<span class="type-pill">🔖 ${escapeHtml(item.trackingCode)}</span>` : ""}
                   ${item.storageFeeApplied ? `<span class="status-badge dispute">0.1% Fee: ${formatMMK(item.storageFeeMMK)}</span>` : ""}
                 </div>
 
@@ -955,12 +1079,22 @@ function renderWarehouse() {
 function renderDeliveryPage() {
   const me = session.name || "Demo Member";
   const orders = state.escrowOrders || [];
+  const savedAddr = getNormalizedAddress();
+  const hasSavedAddr = Boolean(savedAddr.recipientName && savedAddr.phone && savedAddr.streetAddress);
 
   return `
     <div class="card">
-      <h3 style="margin:0">🚚 Delivery Services (BMK Partner Hub)</h3>
-      <div class="muted" style="margin-top:4px">
-        အရောင်းအဝယ်တိုင်းတွင် ရောင်းသူဘက်မှ ဝန်ဆောင်ခ <strong>0.1%</strong> ပေးဆောင်ရမည်။ ဝယ်ပြီး ၁ နာရီအတွင်း ထုတ်ယူမည်မနှိပ်ပါက Delivery က BMK ရုံးသို့ ပို့ရမည်။
+      <div class="card-row">
+        <div>
+          <h3 style="margin:0">🚚 Delivery Services (BMK Partner Hub)</h3>
+          <div class="muted" style="margin-top:4px">
+            BMK ရုံးမှ ထုတ်ယူမည်နှိပ်ပါက အလိုလျောက် Delivery အပ်ပေးပြီး Pickup → Dropoff လိပ်စာအသေးစိတ်ကို အောက်တွင် ပြပါသည်။
+          </div>
+        </div>
+        <button type="button" id="editAccountAddressBtn" class="mini-react-btn active">✏️ Edit Address</button>
+      </div>
+      <div class="muted" style="margin-top:8px">
+        📍 Default Buyer Address: <strong>${escapeHtml(hasSavedAddr ? formatAddressLine(savedAddr) : "မထည့်ရသေးပါ")}</strong>
       </div>
     </div>
 
@@ -972,7 +1106,7 @@ function renderDeliveryPage() {
               const isBuyer = ord.buyer === me;
               const isPendingAuto = ord.status === "Delivered Pending Auto-Release";
               const badgeClass =
-                ord.status === "Released" || ord.status === "Refunded"
+                ord.status === "Released" || ord.status === "Refunded" || ord.status.includes("Dispatched")
                   ? "done"
                   : ord.status === "Dispute Review"
                     ? "dispute"
@@ -981,6 +1115,18 @@ function renderDeliveryPage() {
                       : "";
 
               const feePreview = calcFee01Percent(ord.price);
+              const pickupText =
+                ord.pickupLabel ||
+                (ord.deliveryRoute && ord.deliveryRoute.includes("BMK Office")
+                  ? `${BMK_OFFICE_ORIGIN.hub} (${BMK_OFFICE_ORIGIN.address})`
+                  : `${ord.seller} Pickup`);
+              const dropoffText =
+                ord.dropoffLabel ||
+                (ord.deliveryAddress && ord.deliveryAddress.streetAddress
+                  ? formatAddressLine(ord.deliveryAddress)
+                  : hasSavedAddr
+                    ? formatAddressLine(savedAddr)
+                    : `${ord.buyer} (လိပ်စာ မထည့်ရသေးပါ)`);
 
               return `
                 <article class="card">
@@ -991,6 +1137,11 @@ function renderDeliveryPage() {
                       <div class="price">${formatMMK(ord.price)} <span class="muted">(0.1% Fee: ${formatMMK(feePreview)})</span></div>
                     </div>
                     <span class="status-badge ${badgeClass}">${escapeHtml(ord.status)}</span>
+                  </div>
+
+                  <div class="checkout-summary" style="margin-top:8px">
+                    <div class="checkout-row"><span class="muted">📥 ယူမည့်နေရာ (Pickup)</span><strong>${escapeHtml(pickupText)}</strong></div>
+                    <div class="checkout-row"><span class="muted">📤 ပို့မည့်နေရာ (Dropoff)</span><strong>${escapeHtml(dropoffText)}</strong></div>
                   </div>
 
                   <div class="warehouse-item-meta" style="margin-top:8px">
@@ -1020,12 +1171,12 @@ function renderDeliveryPage() {
                         : ""
                     }
                     ${
-                      isBuyer && (isPendingAuto || ord.status === "Escrow Held" || ord.status === "Dispute Review")
+                      isBuyer && (isPendingAuto || ord.status === "Escrow Held" || ord.status === "Dispute Review" || ord.status.includes("Dispatched"))
                         ? `<button type="button" class="mini-react-btn active" data-escrow-confirm="${escapeHtml(ord.id)}">✓ လက်ခံရရှိကြောင်း အတည်ပြု</button>`
                         : ""
                     }
                     ${
-                      isBuyer && (isPendingAuto || ord.status === "Pending Courier Verification")
+                      isBuyer && (isPendingAuto || ord.status === "Pending Courier Verification" || ord.status.includes("Dispatched"))
                         ? `<button type="button" class="mini-react-btn" data-escrow-complain="${escapeHtml(ord.id)}">⚠️ Complain တက်မည်</button>`
                         : ""
                     }
@@ -1164,6 +1315,8 @@ function renderAccount() {
   const mySold = state.soldArchive.filter((s) => s.seller === me);
   const savedPosts = state.posts.filter((p) => state.savedIds.includes(p.id));
   const myInfo = getSellerInfo(me);
+  const savedAddr = getNormalizedAddress();
+  const hasSavedAddr = Boolean(savedAddr.recipientName && savedAddr.phone && savedAddr.streetAddress);
 
   return `
     <div class="card">
@@ -1176,7 +1329,11 @@ function renderAccount() {
           <div class="muted">BMK Collected 0.1% Fees: ${formatMMK(state.bmkPlatformFeeMMK)}</div>
         </div>
       </div>
+      <div class="muted" style="margin-top:10px">
+        📍 Delivery Address: <strong>${escapeHtml(hasSavedAddr ? formatAddressLine(savedAddr) : "မထည့်ရသေးပါ")}</strong>
+      </div>
       <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">
+        <button type="button" id="editAccountAddressBtn" class="btn btn-outline">Edit Address</button>
         <button type="button" class="btn btn-outline" data-open-modal="wallet">Wallet</button>
         <button type="button" class="btn btn-outline" data-open-modal="settings">Settings</button>
         <button type="button" id="logoutBtn" class="btn btn-primary">Log out</button>
@@ -1249,6 +1406,100 @@ function checkVideoDuration(url) {
       resolve({ ok: false, duration: 0, error: true });
     };
   });
+}
+
+function openAddressModal(onSavedCallback) {
+  const savedAddr = getNormalizedAddress();
+  const modal = document.getElementById("utilityModal");
+  modal.querySelector(".modal-card").classList.remove("lightbox-card");
+  document.getElementById("modalTitle").textContent = "ပို့ဆောင်ရမည့် လိပ်စာ (Account Saved)";
+  document.getElementById("modalBody").innerHTML = `
+    <input id="addrRecipient" class="input" placeholder="လက်ခံသူအမည်" value="${escapeHtml(savedAddr.recipientName)}" />
+    <input id="addrPhone" class="input" placeholder="ဖုန်းနံပါတ်" value="${escapeHtml(savedAddr.phone)}" />
+    <input id="addrCity" class="input" placeholder="မြို့ / ပြည်နယ်" value="${escapeHtml(savedAddr.city)}" />
+    <input id="addrTownship" class="input" placeholder="မြို့နယ် / ရပ်ကွက်" value="${escapeHtml(savedAddr.township)}" />
+    <textarea id="addrStreet" class="input" rows="2" placeholder="လမ်း၊ အိမ်အမှတ် အပြည့်အစုံ">${escapeHtml(savedAddr.streetAddress)}</textarea>
+    <input id="addrNote" class="input" placeholder="Delivery မှတ်ချက် (optional)" value="${escapeHtml(savedAddr.note)}" />
+    <div id="addrErr" class="error-text hidden"></div>
+    <button type="button" id="saveAccountAddrBtn" class="btn btn-accent" style="width:100%">လိပ်စာသိမ်းမည်</button>
+  `;
+  modal.classList.remove("hidden");
+
+  document.getElementById("saveAccountAddrBtn").onclick = () => {
+    const nextAddr = {
+      recipientName: document.getElementById("addrRecipient").value.trim(),
+      phone: document.getElementById("addrPhone").value.trim(),
+      city: document.getElementById("addrCity").value.trim() || "Yangon",
+      township: document.getElementById("addrTownship").value.trim(),
+      streetAddress: document.getElementById("addrStreet").value.trim(),
+      note: document.getElementById("addrNote").value.trim()
+    };
+    const errEl = document.getElementById("addrErr");
+    if (!nextAddr.recipientName || !nextAddr.phone || !nextAddr.streetAddress) {
+      errEl.textContent = "လက်ခံသူအမည်၊ ဖုန်းနံပါတ်နှင့် လိပ်စာအပြည့်အစုံ ထည့်ပေးပါ။";
+      errEl.classList.remove("hidden");
+      return;
+    }
+    state.userAddress = nextAddr;
+    saveState();
+    modal.classList.add("hidden");
+    if (typeof onSavedCallback === "function") {
+      onSavedCallback(nextAddr);
+    } else {
+      render();
+    }
+  };
+}
+
+function openAddressAndWithdrawModal(itemId, forceEdit = false) {
+  const idx = state.warehouse.findIndex((x) => x.id === itemId);
+  if (idx < 0) return;
+  const item = normalizeWarehouseItem(state.warehouse[idx], idx);
+  if (item.lockedAction && item.lockedAction !== "withdraw") return;
+
+  const savedAddr = getNormalizedAddress();
+  const hasSavedAddr = Boolean(savedAddr.recipientName && savedAddr.phone && savedAddr.streetAddress);
+  const within1Hour = Date.now() < new Date(item.withdrawDeadline).getTime() && item.status === "In Warehouse";
+  const routeType = within1Hour ? "DIRECT_TO_BUYER" : "BMK_OFFICE_TO_BUYER";
+
+  const commitWithdraw = (addrToUse) => {
+    const ord = createAutoDeliveryOrder(item, addrToUse, routeType);
+    item.lockedAction = "withdraw";
+    item.status =
+      routeType === "BMK_OFFICE_TO_BUYER"
+        ? "Auto-Dispatched (BMK Office)"
+        : "Auto-Dispatched (Direct)";
+    item.deliveryAddress = { ...addrToUse };
+    item.trackingCode = ord.trackingCode;
+    state.warehouse[idx] = item;
+    saveState();
+    document.getElementById("utilityModal").classList.add("hidden");
+    state.tab = "delivery";
+    render();
+  };
+
+  if (hasSavedAddr && !forceEdit) {
+    const modal = document.getElementById("utilityModal");
+    modal.querySelector(".modal-card").classList.remove("lightbox-card");
+    document.getElementById("modalTitle").textContent = "ပစ္စည်းထုတ်ယူရန် · လိပ်စာအတည်ပြု";
+    document.getElementById("modalBody").innerHTML = `
+      <div class="checkout-summary">
+        <div class="checkout-row"><span class="muted">ပစ္စည်း</span><strong>${escapeHtml(item.title)}</strong></div>
+        <div class="checkout-row"><span class="muted">Pickup</span><span>${escapeHtml(routeType === "BMK_OFFICE_TO_BUYER" ? BMK_OFFICE_ORIGIN.hub : item.seller)}</span></div>
+        <div class="checkout-row"><span class="muted">Dropoff</span><strong>${escapeHtml(formatAddressLine(savedAddr))}</strong></div>
+      </div>
+      <div style="display:flex;gap:8px">
+        <button type="button" id="editSavedAddrBtn" class="btn btn-outline" style="flex:1">✏️ Edit Address</button>
+        <button type="button" id="confirmAutoDispatchBtn" class="btn btn-accent" style="flex:1">🚚 Auto Delivery အပ်မည်</button>
+      </div>
+    `;
+    modal.classList.remove("hidden");
+    document.getElementById("editSavedAddrBtn").onclick = () => openAddressAndWithdrawModal(itemId, true);
+    document.getElementById("confirmAutoDispatchBtn").onclick = () => commitWithdraw(savedAddr);
+    return;
+  }
+
+  openAddressModal((nextAddr) => commitWithdraw(nextAddr));
 }
 
 function openCreatePostModal() {
@@ -1405,6 +1656,7 @@ function openBuyConfirmModal(postId) {
     const withdrawDeadline = new Date(nowMs + WITHDRAW_WINDOW_MS).toISOString();
     const orderId = `esc_${nowMs}`;
     const buyer = session.name || "Demo Member";
+    const savedAddr = getNormalizedAddress();
 
     state.availableMMK -= post.price;
     state.escrowMMK += post.price;
@@ -1431,6 +1683,9 @@ function openBuyConfirmModal(postId) {
       price: post.price,
       emoji: post.mediaEmoji || "📦",
       category: post.category || "General",
+      pickupLabel: `${post.seller} Pickup (${post.city || "Myanmar"})`,
+      dropoffLabel: formatAddressLine(savedAddr),
+      deliveryAddress: { ...savedAddr },
       deliveryRoute: "BMK Office",
       courier: "",
       trackingCode: "",
@@ -1486,7 +1741,7 @@ function openSellerHandoverModal(orderId) {
   document.getElementById("modalBody").innerHTML = `
     <div class="checkout-summary">
       <div class="checkout-row"><span class="muted">ပစ္စည်း</span><strong>${escapeHtml(ord.title)}</strong></div>
-      <div class="checkout-row"><span class="muted">ပို့ဆောင်မည့်နေရာ</span><strong>${escapeHtml(ord.deliveryRoute || "BMK Office")}</strong></div>
+      <div class="checkout-row"><span class="muted">ပို့ဆောင်မည့်နေရာ</span><strong>${escapeHtml(ord.dropoffLabel || ord.deliveryRoute || "BMK Office")}</strong></div>
     </div>
     <select id="handoverCourier" class="input">
       <option value="Exp Delivery">Exp Delivery</option>
@@ -1832,6 +2087,10 @@ function toggleReplyReaction(reply, key) {
 }
 
 function bindScreenEvents() {
+  document.querySelectorAll("#editAccountAddressBtn").forEach((btn) => {
+    btn.addEventListener("click", () => openAddressModal());
+  });
+
   document.querySelectorAll("[data-wh-tab]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.warehouseFilter = btn.dataset.whTab;
@@ -1861,38 +2120,7 @@ function bindScreenEvents() {
   });
 
   document.querySelectorAll("[data-wh-withdraw]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const id = btn.dataset.whWithdraw;
-      const idx = state.warehouse.findIndex((x) => x.id === id);
-      if (idx < 0) return;
-      const item = normalizeWarehouseItem(state.warehouse[idx], idx);
-      if (item.lockedAction && item.lockedAction !== "withdraw") return;
-
-      const within1Hour = Date.now() < new Date(item.withdrawDeadline).getTime();
-      const ord = state.escrowOrders.find((o) => o.id === item.orderId);
-
-      if (within1Hour && item.status === "In Warehouse") {
-        item.lockedAction = "withdraw";
-        item.status = "Withdrawn (Direct to Buyer)";
-        if (ord) {
-          ord.deliveryRoute = "Direct to Buyer";
-          ord.officialNote = "၁ နာရီအတွင်း ထုတ်ယူမည်နှိပ်သဖြင့် Delivery က ဝယ်သူထံ တိုက်ရိုက်ပို့မည်။";
-        }
-        alert("၁ နာရီအတွင်း ထုတ်ယူမည် နှိပ်ပြီးပါပြီ။ Delivery က ဝယ်သူထံ တိုက်ရိုက်ပို့ပေးပါမည်။");
-      } else {
-        item.lockedAction = "withdraw";
-        item.status = "Shipping from BMK Office";
-        if (ord) {
-          ord.deliveryRoute = "BMK Office -> Buyer";
-          ord.officialNote = "BMK ရုံးက Delivery အပ်ပြီး ဝယ်သူထံ ပို့ပေးနေပါသည်။";
-        }
-        alert("BMK ရုံးမှ Delivery အပ်ပြီး ဝယ်သူထံ ပို့ပေးပါမည်။");
-      }
-
-      state.warehouse[idx] = item;
-      saveState();
-      render();
-    });
+    btn.addEventListener("click", () => openAddressAndWithdrawModal(btn.dataset.whWithdraw, false));
   });
 
   document.querySelectorAll("[data-wh-resell]").forEach((btn) => {
