@@ -1,6 +1,7 @@
 const SESSION_KEY = "bmk_session_v1";
-const STATE_KEY = "bmk_state_v15";
+const STATE_KEY = "bmk_state_v16";
 const PREV_STATE_KEYS = [
+  "bmk_state_v15",
   "bmk_state_v14",
   "bmk_state_v13",
   "bmk_state_v12",
@@ -85,6 +86,16 @@ const emptyAddress = () => ({
   note: ""
 });
 
+const emptyProfileMeta = () => ({
+  bio: "BMK Marketplace member.",
+  work: "",
+  education: "",
+  livesIn: "Yangon",
+  relationship: "",
+  birthday: "",
+  coverUrl: ""
+});
+
 const defaultState = {
   lang: "my",
   dark: false,
@@ -101,8 +112,11 @@ const defaultState = {
   bmkPlatformFeeMMK: 0,
   bankPin: "123456",
   userPassword: "password123",
+  pendingOtpCode: "",
+  pendingOtpExpiresAt: 0,
   userAddress: emptyAddress(),
   sellerPickupAddress: emptyAddress(),
+  profileMeta: emptyProfileMeta(),
   sellers: cloneData(baseData.sellers || {}),
   posts: cloneData(baseData.posts || []),
   soldArchive: [],
@@ -234,6 +248,7 @@ function loadState() {
     const merged = { ...cloneData(defaultState), ...saved };
     merged.userAddress = { ...emptyAddress(), ...(saved.userAddress || {}) };
     merged.sellerPickupAddress = { ...emptyAddress(), ...(saved.sellerPickupAddress || {}) };
+    merged.profileMeta = { ...emptyProfileMeta(), ...(saved.profileMeta || {}) };
     merged.warehouse = (merged.warehouse || []).map(normalizeWarehouseItem);
     merged.auctionLots = (merged.auctionLots || []).map(normalizeLot);
     merged.auction = normalizeLot(
@@ -292,7 +307,7 @@ function pushNotification(text, targetTab = "home", targetId = "") {
   state.notifications.unshift({
     id: `n_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     text,
-    time: "Just now",
+    time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
     unread: true,
     targetTab,
     targetId
@@ -364,15 +379,22 @@ function formatAddressLine(addr) {
 }
 
 function getSellerInfo(name) {
-  return (
+  const base =
     state.sellers[name] || {
       avatarUrl: DEFAULT_AVATAR,
       bio: "BMK Marketplace seller account.",
       city: "Myanmar",
       rating: "4.7 ★",
       joined: "2025"
-    }
-  );
+    };
+  if (name === (session?.name || "Demo Member") && state.profileMeta) {
+    return {
+      ...base,
+      bio: state.profileMeta.bio || base.bio,
+      city: state.profileMeta.livesIn || base.city
+    };
+  }
+  return base;
 }
 
 function countCommentsAndReplies(post) {
@@ -465,7 +487,7 @@ function settleAuctionLot(lot, isFeatured = false) {
       : "Warehouse / Pending Address",
     deliveryAddress: hasSavedDeliveryAddress(buyerAddr) ? { ...buyerAddr } : null,
     deliveryRoute: "BMK Office",
-    courier: lot.handoverMode === "pickup" ? "Exp Delivery (Pickup Scheduled)" : "",
+    courier: lot.handoverMode === "pickup" ? "Exp Delivery (Pickup Requested)" : "",
     trackingCode: "",
     handoverProofUrl: "",
     status: "Escrow Held",
@@ -774,7 +796,7 @@ function createAutoDeliveryOrder(item, addr, routeType) {
     courier: !serviceable
       ? "Unavailable"
       : isPickupByCourier
-        ? "Exp Delivery (Pickup)"
+        ? "Exp Delivery (Pickup Requested)"
         : "Exp Delivery (Auto)",
     trackingCode: waybill,
     handoverProofUrl: existingOrd?.handoverProofUrl || "",
@@ -782,7 +804,7 @@ function createAutoDeliveryOrder(item, addr, routeType) {
     status: !serviceable
       ? "Delivery Unavailable"
       : isPickupByCourier
-        ? "Pickup Scheduled"
+        ? "Pickup Requested (Pending Courier)"
         : "Auto-Dispatched (Pending Courier)",
     courierDeliveredReported: existingOrd?.courierDeliveredReported || false,
     sellerHandoverDeadlineAt: existingOrd?.sellerHandoverDeadlineAt || null,
@@ -794,7 +816,7 @@ function createAutoDeliveryOrder(item, addr, routeType) {
     officialNote: !serviceable
       ? "ဤလိပ်စာ/ဒေသသို့ Delivery ဘက်က ဝန်ဆောင်မှု မရနိုင်ပါ။"
       : isPickupByCourier
-        ? `Delivery က ${formatAddressLine(addr)} မှ လာယူရန် စီစဉ်ပြီးပါပြီ (${waybill})။`
+        ? `Delivery ကို ${formatAddressLine(addr)} မှ လာယူရန် ညွှန်ကြားပြီးပါပြီ (${waybill})။ Delivery ဘက်က ယူပြီးမှ Code / ပြေစာ ပေါ်ပါမည်။`
         : isFromOffice
           ? `BMK ရုံးမှ အလိုလျောက် Delivery အပ်ပြီးပါပြီ (${waybill})။`
           : `၁ နာရီအတွင်း ထုတ်ယူသဖြင့် ဝယ်သူလိပ်စာသို့ တိုက်ရိုက်ပို့ရန် Delivery အပ်ပြီးပါပြီ (${waybill})။`,
@@ -809,7 +831,7 @@ function createAutoDeliveryOrder(item, addr, routeType) {
 
   pushNotification(
     serviceable
-      ? `🚚 Delivery Dispatched: "${item.title}" (${waybill}) — ${pickupLabel} → ${dropoffLabel}`
+      ? `🚚 Delivery Instruction: "${item.title}" (${waybill}) — ${pickupLabel} → ${dropoffLabel}`
       : `⚠️ Delivery Unavailable: "${item.title}" အတွက် လိပ်စာသို့ Delivery ဝန်ဆောင်မှု မရောက်နိုင်ပါ။`,
     "delivery",
     orderId
@@ -1262,7 +1284,7 @@ function renderWarehouse() {
                 <strong>${escapeHtml(item.title)}</strong>
                 <div class="price">ဝယ်ရင်း: ${formatMMK(item.price)}</div>
                 <div class="warehouse-item-meta">
-                  <span class="status-badge ${item.status.startsWith("Auto-Dispatched") || item.status === "Pickup Scheduled" || item.status === "Shipping from BMK Office" ? "done" : item.status === "Delivery Unavailable" || item.status === "Returned to Seller Warehouse" ? "dispute" : item.status === "Stored at BMK Office" ? "courier" : ""}">${escapeHtml(item.status)}</span>
+                  <span class="status-badge ${item.status.startsWith("Auto-Dispatched") || item.status === "Pickup Requested (Pending Courier)" || item.status === "Shipping from BMK Office" ? "done" : item.status === "Delivery Unavailable" || item.status === "Returned to Seller Warehouse" ? "dispute" : item.status === "Stored at BMK Office" ? "courier" : ""}">${escapeHtml(item.status)}</span>
                   <span class="type-pill">${escapeHtml(item.category)}</span>
                   <span class="type-pill">${item.folder ? `📁 ${escapeHtml(item.folder)}` : "Auto Category"}</span>
                   ${item.trackingCode ? `<span class="type-pill">🔖 ${escapeHtml(item.trackingCode)}</span>` : ""}
@@ -1332,7 +1354,8 @@ function renderDeliveryPage() {
               const isPendingAuto = ord.status === "Delivered Pending Auto-Release";
               const isDeliveredReported = Boolean(ord.courierDeliveredReported || isPendingAuto);
               const isAutoDispatched =
-                ord.status === "Auto-Dispatched (Pending Courier)" || ord.status === "Pickup Scheduled";
+                ord.status === "Auto-Dispatched (Pending Courier)" ||
+                ord.status === "Pickup Requested (Pending Courier)";
               const isUnavailable = ord.serviceable === false || ord.status === "Delivery Unavailable";
               const badgeClass =
                 ord.status === "Released" || ord.status === "Refunded"
@@ -1356,7 +1379,11 @@ function renderDeliveryPage() {
                 ord.dropoffLabel ||
                 (ord.deliveryAddress ? formatAddressLine(ord.deliveryAddress) : "လိပ်စာ မထည့်ရသေးပါ");
 
-              const canBuyerConfirm = isBuyer && isDeliveredReported && ord.status !== "Released" && ord.status !== "Refunded";
+              const canBuyerConfirm =
+                isBuyer &&
+                isDeliveredReported &&
+                ord.status !== "Released" &&
+                ord.status !== "Refunded";
 
               return `
                 <article class="card">
@@ -1389,7 +1416,7 @@ function renderDeliveryPage() {
                   <div class="warehouse-item-meta" style="margin-top:8px">
                     <span class="type-pill">📍 Route: ${escapeHtml(ord.deliveryRoute || "BMK Office")}</span>
                     <span class="type-pill">🚚 ${escapeHtml(ord.courier || "Not handed over")}</span>
-                    <span class="type-pill">🔖 ${escapeHtml(ord.trackingCode || "No Waybill")}</span>
+                    <span class="type-pill">🔖 ${escapeHtml(ord.trackingCode || "Pending Courier Code")}</span>
                     ${ord.handoverProofUrl ? `<a class="mini-react-btn" href="${escapeHtml(ord.handoverProofUrl)}" target="_blank" rel="noopener">🧾 ပြေစာကြည့်ရန်</a>` : ""}
                   </div>
 
@@ -1649,6 +1676,7 @@ function renderNotificationsPage() {
 }
 
 function renderSettingsPage() {
+  const otpActive = state.pendingOtpCode && Date.now() < Number(state.pendingOtpExpiresAt || 0);
   return `
     <div class="card">
       <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px">
@@ -1662,7 +1690,7 @@ function renderSettingsPage() {
       <strong>Preferences</strong>
       <div style="display:flex;flex-direction:column;gap:8px;margin-top:10px">
         <button type="button" id="toggleDarkBtn" class="btn btn-outline" style="justify-content:space-between;display:flex">
-          <span>🌓 Dark Mode</span><strong>${state.dark ? "On" : "Off"}</strong>
+          <span>🌓 Dark Mode / Light Mode</span><strong>${state.dark ? "Dark (အမဲ)" : "Light (အဖြူ)"}</strong>
         </button>
         <button type="button" id="toggleLangBtn" class="btn btn-outline" style="justify-content:space-between;display:flex">
           <span>🌐 Language</span><strong>${state.lang === "my" ? "မြန်မာ (MY)" : "English (EN)"}</strong>
@@ -1671,11 +1699,16 @@ function renderSettingsPage() {
     </div>
 
     <div class="card">
-      <strong>Password & Security</strong>
+      <strong>Password & Security (OTP)</strong>
       <div style="display:flex;flex-direction:column;gap:8px;margin-top:10px">
         <input id="oldPassInput" type="password" class="input" placeholder="လက်ရှိ Password" style="margin-bottom:0" />
-        <input id="newPassInput" type="password" class="input" placeholder="Password အသစ်" style="margin-bottom:0" />
-        <button type="button" id="changePassBtn" class="btn btn-accent">Password ပြောင်းမည်</button>
+        <input id="newPassInput" type="password" class="input" placeholder="Password အသစ် (၆ လုံးနှင့်အထက်)" style="margin-bottom:0" />
+        <div style="display:flex;gap:8px">
+          <button type="button" id="sendOtpBtn" class="btn btn-outline" style="flex:1">📩 OTP တောင်းမည်</button>
+          <span class="muted" style="align-self:center;font-size:12px">${otpActive ? `Demo OTP: <strong>${escapeHtml(state.pendingOtpCode)}</strong>` : "OTP မတောင်းရသေး"}</span>
+        </div>
+        <input id="otpInput" class="input" placeholder="OTP ၆ လုံး ထည့်ပါ" style="margin-bottom:0" />
+        <button type="button" id="changePassBtn" class="btn btn-accent">OTP ဖြင့် Password ပြောင်းမည်</button>
       </div>
     </div>
 
@@ -1694,21 +1727,35 @@ function renderAccount() {
   const mySold = state.soldArchive.filter((s) => s.seller === me);
   const savedPosts = state.posts.filter((p) => state.savedIds.includes(p.id));
   const myInfo = getSellerInfo(me);
+  const pm = state.profileMeta || emptyProfileMeta();
   const savedAddr = getNormalizedAddress("buyer");
   const sellerAddr = getNormalizedAddress("seller");
 
+  const coverStyle = pm.coverUrl
+    ? `background:url('${escapeHtml(pm.coverUrl)}') center/cover no-repeat`
+    : "background:linear-gradient(135deg,#1877f2,#42b72a)";
+
   return `
     <div class="card" style="padding:0;overflow:hidden">
-      <div style="height:110px;background:linear-gradient(135deg,#1877f2,#42b72a)"></div>
-      <div style="padding:0 16px 16px;margin-top:-36px">
-        <img class="avatar-img lg" src="${escapeHtml(myInfo.avatarUrl)}" alt="Profile" style="border:3px solid #fff;width:76px;height:76px" />
+      <div style="height:125px;${coverStyle}"></div>
+      <div style="padding:0 16px 16px;margin-top:-38px">
+        <img class="avatar-img lg" src="${escapeHtml(myInfo.avatarUrl)}" alt="Profile" style="border:3px solid #fff;width:78px;height:78px" />
         <h3 style="margin:6px 0 2px">${escapeHtml(me)}</h3>
         <div class="muted">${escapeHtml(session.contact || "Guest mode")}</div>
-        <div class="price" style="margin-top:4px">Seller Earnings: ${formatMMK(state.sellerWalletMMK)}</div>
+        <p style="font-size:13px;margin:8px 0">${escapeHtml(pm.bio || "")}</p>
+        <div class="muted" style="font-size:12px;line-height:1.6">
+          ${pm.work ? `💼 ${escapeHtml(pm.work)}<br>` : ""}
+          ${pm.education ? `🎓 ${escapeHtml(pm.education)}<br>` : ""}
+          ${pm.livesIn ? `🏠 Lives in ${escapeHtml(pm.livesIn)}<br>` : ""}
+          ${pm.relationship ? `❤️ ${escapeHtml(pm.relationship)}<br>` : ""}
+          ${pm.birthday ? `🎂 ${escapeHtml(pm.birthday)}` : ""}
+        </div>
+        <div class="price" style="margin-top:8px">Seller Earnings: ${formatMMK(state.sellerWalletMMK)}</div>
         <div class="muted">BMK Collected 0.1% Fees: ${formatMMK(state.bmkPlatformFeeMMK)}</div>
         <div class="muted" style="margin-top:8px">📍 Buyer Delivery Address: ${escapeHtml(hasSavedDeliveryAddress(savedAddr) ? formatAddressLine(savedAddr) : "မထည့်ရသေးပါ")}</div>
         <div class="muted" style="margin-top:4px">📦 Seller Pickup Address: ${escapeHtml(hasSavedDeliveryAddress(sellerAddr) ? formatAddressLine(sellerAddr) : "မထည့်ရသေးပါ")}</div>
         <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">
+          <button type="button" id="editFbProfileBtn" class="btn btn-accent">✏️ Edit Profile (FB)</button>
           <button type="button" id="openSettingsPageBtn" class="btn btn-primary">⚙️ Account Settings</button>
           <button type="button" id="editAccountAddressBtn" class="btn btn-outline">Edit Buyer Address</button>
           <button type="button" id="editSellerPickupAddressBtn" class="btn btn-outline">Edit Seller Pickup</button>
@@ -1765,6 +1812,49 @@ function render() {
   bindScreenEvents();
 }
 
+function openFbProfileModal() {
+  const pm = state.profileMeta || emptyProfileMeta();
+  const me = session.name || "Demo Member";
+  const info = getSellerInfo(me);
+  const modal = document.getElementById("utilityModal");
+  modal.querySelector(".modal-card").classList.remove("lightbox-card");
+  document.getElementById("modalTitle").textContent = "Edit Profile (Facebook Style)";
+  document.getElementById("modalBody").innerHTML = `
+    <input id="pfAvatar" class="input" placeholder="Profile Avatar URL" value="${escapeHtml(info.avatarUrl || "")}" />
+    <input id="pfCover" class="input" placeholder="Cover Photo URL" value="${escapeHtml(pm.coverUrl || "")}" />
+    <textarea id="pfBio" class="input" rows="2" placeholder="Bio / အကြောင်းအရာ">${escapeHtml(pm.bio || "")}</textarea>
+    <input id="pfWork" class="input" placeholder="အလုပ်အကိုင် (Work)" value="${escapeHtml(pm.work || "")}" />
+    <input id="pfEdu" class="input" placeholder="ပညာရေး (Education)" value="${escapeHtml(pm.education || "")}" />
+    <input id="pfCity" class="input" placeholder="နေထိုင်ရာမြို့ (Lives in)" value="${escapeHtml(pm.livesIn || "")}" />
+    <input id="pfRel" class="input" placeholder="Relationship Status" value="${escapeHtml(pm.relationship || "")}" />
+    <input id="pfBday" class="input" placeholder="Birthday" value="${escapeHtml(pm.birthday || "")}" />
+    <button type="button" id="saveFbProfileBtn" class="btn btn-primary" style="width:100%">Profile သိမ်းမည်</button>
+  `;
+  modal.classList.remove("hidden");
+
+  document.getElementById("saveFbProfileBtn").onclick = () => {
+    const avatarUrl = document.getElementById("pfAvatar").value.trim() || DEFAULT_AVATAR;
+    state.profileMeta = {
+      bio: document.getElementById("pfBio").value.trim(),
+      work: document.getElementById("pfWork").value.trim(),
+      education: document.getElementById("pfEdu").value.trim(),
+      livesIn: document.getElementById("pfCity").value.trim() || "Yangon",
+      relationship: document.getElementById("pfRel").value.trim(),
+      birthday: document.getElementById("pfBday").value.trim(),
+      coverUrl: document.getElementById("pfCover").value.trim()
+    };
+    state.sellers[me] = {
+      ...(state.sellers[me] || getSellerInfo(me)),
+      avatarUrl,
+      bio: state.profileMeta.bio,
+      city: state.profileMeta.livesIn
+    };
+    saveState();
+    modal.classList.add("hidden");
+    render();
+  };
+}
+
 function openAddressModal(kind = "buyer", onSaved = null) {
   const isSeller = kind === "seller";
   const savedAddr = getNormalizedAddress(kind);
@@ -1781,7 +1871,7 @@ function openAddressModal(kind = "buyer", onSaved = null) {
     <textarea id="addrStreet" class="input" rows="2" placeholder="လမ်း၊ အိမ်အမှတ် အပြည့်အစုံ">${escapeHtml(savedAddr.streetAddress)}</textarea>
     <input id="addrNote" class="input" placeholder="မှတ်ချက် (optional)" value="${escapeHtml(savedAddr.note)}" />
     <div id="addrErr" class="error-text hidden"></div>
-    <button type="button" id="saveAccountAddrBtn" class="btn btn-accent" style="width:100%">လိပ်စာသိမ်းမည်</button>
+    <button type="button" id="saveAccountAddrBtn" class="btn btn-accent" style="width:100%">Confirm Address</button>
   `;
   modal.classList.remove("hidden");
 
@@ -1814,8 +1904,8 @@ function openSellerHandoverChoiceModal(context, onDone = null) {
   modal.querySelector(".modal-card").classList.remove("lightbox-card");
   document.getElementById("modalTitle").textContent = "Delivery အပ်နှံမှု ရွေးချယ်ရန်";
   const sellerAddr = getNormalizedAddress("seller");
-  const addrReady = hasSavedDeliveryAddress(sellerAddr);
 
+  modal.classList.remove("hidden");
   document.getElementById("modalBody").innerHTML = `
     <div class="checkout-summary">
       <div class="checkout-row"><span class="muted">ပစ္စည်း</span><strong>${escapeHtml(context.title || "Item")}</strong></div>
@@ -1826,19 +1916,15 @@ function openSellerHandoverChoiceModal(context, onDone = null) {
       <button type="button" id="chooseCourierPickupBtn" class="btn btn-accent">🚚 Delivery ကလာယူမည် (${formatMMK(SELLER_PICKUP_FEE_MMK)})</button>
     </div>
     <div id="sellerPickupBox" class="hidden" style="margin-top:10px">
-      <div class="muted" style="margin-bottom:6px">
-        Pickup Address: ${escapeHtml(addrReady ? formatAddressLine(sellerAddr) : "လိပ်စာ မထည့်ရသေးပါ")}
-      </div>
       <input id="spName" class="input" placeholder="အမည်" value="${escapeHtml(sellerAddr.recipientName)}" />
       <input id="spPhone" class="input" placeholder="ဖုန်းနံပါတ်" value="${escapeHtml(sellerAddr.phone)}" />
       <input id="spCity" class="input" placeholder="မြို့" value="${escapeHtml(sellerAddr.city)}" />
       <input id="spTownship" class="input" placeholder="မြို့နယ်" value="${escapeHtml(sellerAddr.township)}" />
       <textarea id="spStreet" class="input" rows="2" placeholder="လိပ်စာအပြည့်အစုံ">${escapeHtml(sellerAddr.streetAddress)}</textarea>
       <div id="spErr" class="error-text hidden"></div>
-      <button type="button" id="confirmPickupScheduleBtn" class="btn btn-primary" style="width:100%">လိပ်စာသိမ်းပြီး Pickup Fee ဖြင့် အပ်မည်</button>
+      <button type="button" id="confirmPickupScheduleBtn" class="btn btn-primary" style="width:100%">Confirm Address & Request Pickup</button>
     </div>
   `;
-  modal.classList.remove("hidden");
 
   document.getElementById("chooseSelfDropBtn").onclick = () => {
     modal.classList.add("hidden");
@@ -1861,6 +1947,11 @@ function openSellerHandoverChoiceModal(context, onDone = null) {
     const errEl = document.getElementById("spErr");
     if (!nextAddr.recipientName || !nextAddr.phone || !nextAddr.streetAddress) {
       errEl.textContent = "အမည်၊ ဖုန်းနံပါတ်နှင့် လိပ်စာအပြည့်အစုံ ထည့်ပေးပါ။";
+      errEl.classList.remove("hidden");
+      return;
+    }
+    if (!isDeliveryServiceable(nextAddr)) {
+      errEl.textContent = "ဤလိပ်စာသို့ Delivery မရောက်ပါ — Confirm နှိပ်မရပါ။";
       errEl.classList.remove("hidden");
       return;
     }
@@ -1895,7 +1986,7 @@ function openWithdrawWithAddressModal(itemId, forceEdit = false, pickupMode = fa
     item.status = !serviceable
       ? "Delivery Unavailable"
       : pickupMode
-        ? "Pickup Scheduled"
+        ? "Pickup Requested (Pending Courier)"
         : routeType === "BMK_OFFICE_TO_BUYER"
           ? "Auto-Dispatched (BMK Office)"
           : "Auto-Dispatched (Direct)";
@@ -1914,15 +2005,16 @@ function openWithdrawWithAddressModal(itemId, forceEdit = false, pickupMode = fa
     document.getElementById("modalTitle").textContent = pickupMode
       ? "Delivery ကလာယူမည် · လိပ်စာအတည်ပြု"
       : "ထုတ်ယူရန် · လိပ်စာအတည်ပြု";
+    const ok = isDeliveryServiceable(savedAddr);
     document.getElementById("modalBody").innerHTML = `
       <div class="checkout-summary">
         <div class="checkout-row"><span class="muted">ပစ္စည်း</span><strong>${escapeHtml(item.title)}</strong></div>
-        <div class="checkout-row"><span class="muted">Pickup</span><span>${escapeHtml(pickupMode ? formatAddressLine(savedAddr) : routeType === "BMK_OFFICE_TO_BUYER" ? BMK_OFFICE_ORIGIN.hub : item.seller)}</span></div>
-        <div class="checkout-row"><span class="muted">Dropoff</span><strong>${escapeHtml(pickupMode ? BMK_OFFICE_ORIGIN.hub : formatAddressLine(savedAddr))}</strong></div>
+        <div class="checkout-row"><span class="muted">လိပ်စာ</span><strong>${escapeHtml(formatAddressLine(savedAddr))}</strong></div>
+        <div class="checkout-row"><span class="muted">Delivery Coverage</span><span>${ok ? "✅ Delivery ရောက်ပါသည်" : "❌ Delivery မရောက်ပါ"}</span></div>
       </div>
       <div style="display:flex;gap:8px">
         <button type="button" id="editWithdrawAddrBtn" class="btn btn-outline" style="flex:1">✏️ Edit Address</button>
-        <button type="button" id="confirmAutoDispatchBtn" class="btn btn-accent" style="flex:1">🚚 ${pickupMode ? "လာယူခိုင်းမည်" : "Auto Delivery အပ်မည်"}</button>
+        <button type="button" id="confirmAutoDispatchBtn" class="btn btn-accent" style="flex:1" ${ok ? "" : "disabled"}>${ok ? "Confirm" : "မရောက်ပါ"}</button>
       </div>
     `;
     modal.classList.remove("hidden");
@@ -2200,7 +2292,7 @@ function openSellerHandoverModal(orderId, defaultPickup = false) {
   const savedSellerAddr = getNormalizedAddress("seller");
   const modal = document.getElementById("utilityModal");
   modal.querySelector(".modal-card").classList.remove("lightbox-card");
-  document.getElementById("modalTitle").textContent = "Delivery သို့ ပစ္စည်းအပ်နှံကြောင်း အတည်ပြုရန်";
+  document.getElementById("modalTitle").textContent = "Delivery သို့ ပစ္စည်းအပ်နှံရန်";
   document.getElementById("modalBody").innerHTML = `
     <div class="checkout-summary">
       <div class="checkout-row"><span class="muted">ပစ္စည်း</span><strong>${escapeHtml(ord.title)}</strong></div>
@@ -2210,6 +2302,7 @@ function openSellerHandoverModal(orderId, defaultPickup = false) {
       <option value="self" ${!defaultPickup ? "selected" : ""}>ကိုယ်တိုင်သွားအပ်မည်</option>
       <option value="pickup" ${defaultPickup ? "selected" : ""}>Delivery ကလာယူမည် (Pickup Fee ${formatMMK(SELLER_PICKUP_FEE_MMK)})</option>
     </select>
+
     <div id="sellerPickupAddressSection" class="${defaultPickup ? "" : "hidden"}" style="margin-bottom:10px">
       <div class="muted" style="margin-bottom:6px">📍 Delivery လာယူမည့် လိပ်စာ (တစ်ခါထည့် အမြဲသုံး · Edit)</div>
       <input id="spName" class="input" placeholder="အမည်" value="${escapeHtml(savedSellerAddr.recipientName)}" />
@@ -2217,43 +2310,66 @@ function openSellerHandoverModal(orderId, defaultPickup = false) {
       <input id="spCity" class="input" placeholder="မြို့" value="${escapeHtml(savedSellerAddr.city)}" />
       <input id="spTownship" class="input" placeholder="မြို့နယ်" value="${escapeHtml(savedSellerAddr.township)}" />
       <textarea id="spStreet" class="input" rows="2" placeholder="လိပ်စာအပြည့်အစုံ">${escapeHtml(savedSellerAddr.streetAddress)}</textarea>
+      <div id="pickupCoverageStatus" class="muted" style="margin-bottom:8px"></div>
+      <button type="button" id="confirmPickupAddrBtn" class="btn btn-accent" style="width:100%">Confirm Address</button>
     </div>
-    <select id="handoverCourier" class="input">
-      <option value="Exp Delivery">Exp Delivery</option>
-      <option value="KEX Express">KEX Express</option>
-      <option value="Flash Express">Flash Express</option>
-      <option value="Royal Express">Royal Express</option>
-    </select>
-    <input id="handoverTracking" class="input" placeholder="Tracking / Waybill နံပါတ် (အနည်းဆုံး ၆ လုံး)" />
-    <input id="handoverProof" class="input" placeholder="ပြေစာဓာတ်ပုံ Link / Proof URL" />
+
+    <div id="selfHandoverSection" class="${defaultPickup ? "hidden" : ""}">
+      <select id="handoverCourier" class="input">
+        <option value="Exp Delivery">Exp Delivery</option>
+        <option value="KEX Express">KEX Express</option>
+        <option value="Flash Express">Flash Express</option>
+        <option value="Royal Express">Royal Express</option>
+      </select>
+      <input id="handoverTracking" class="input" placeholder="Tracking / Waybill နံပါတ် (အနည်းဆုံး ၆ လုံး)" />
+      <input id="handoverProof" class="input" placeholder="ပြေစာဓာတ်ပုံ Link / Proof URL" />
+      <button type="button" id="submitSelfHandoverBtn" class="btn btn-primary" style="width:100%">အပ်နှံပြီးကြောင်း တင်မည်</button>
+    </div>
+
     <div id="handoverErr" class="error-text hidden"></div>
-    <button type="button" id="submitHandoverBtn" class="btn btn-accent" style="width:100%">အပ်နှံပြီးကြောင်း တင်မည်</button>
   `;
   modal.classList.remove("hidden");
 
   const modeSelect = document.getElementById("handoverModeSelect");
   const pickupSec = document.getElementById("sellerPickupAddressSection");
-  modeSelect.onchange = () => {
-    pickupSec.classList.toggle("hidden", modeSelect.value !== "pickup");
+  const selfSec = document.getElementById("selfHandoverSection");
+  const errEl = document.getElementById("handoverErr");
+
+  const refreshCoverage = () => {
+    const testAddr = {
+      city: document.getElementById("spCity")?.value.trim() || "",
+      township: document.getElementById("spTownship")?.value.trim() || ""
+    };
+    const ok = isDeliveryServiceable(testAddr);
+    const el = document.getElementById("pickupCoverageStatus");
+    const btn = document.getElementById("confirmPickupAddrBtn");
+    if (el) {
+      el.textContent = ok
+        ? "✅ Delivery ရောက်သောနေရာ — Confirm နှိပ်ပြီး Delivery ကို လာယူရန် ညွှန်ကြားနိုင်သည်။"
+        : "❌ Delivery မရောက်သောနေရာ — Confirm နှိပ်မရပါ။";
+      el.style.color = ok ? "#16a34a" : "#dc2626";
+    }
+    if (btn) btn.disabled = !ok;
   };
 
-  document.getElementById("submitHandoverBtn").onclick = () => {
-    const mode = modeSelect.value;
-    const courier = document.getElementById("handoverCourier").value;
-    const tracking = document.getElementById("handoverTracking").value.trim();
-    const proof = document.getElementById("handoverProof").value.trim();
-    const errEl = document.getElementById("handoverErr");
+  modeSelect.onchange = () => {
+    const isPick = modeSelect.value === "pickup";
+    pickupSec.classList.toggle("hidden", !isPick);
+    selfSec.classList.toggle("hidden", isPick);
+    errEl.classList.add("hidden");
+    if (isPick) refreshCoverage();
+  };
 
-    if (!tracking || tracking.length < 6 || !proof) {
-      errEl.textContent = "Waybill နံပါတ် (အနည်းဆုံး ၆ လုံး) နှင့် ပြေစာဓာတ်ပုံ Proof နှစ်ခုလုံး ထည့်ပေးပါ။";
-      errEl.classList.remove("hidden");
-      return;
-    }
+  ["spCity", "spTownship"].forEach((id) => {
+    const inp = document.getElementById(id);
+    if (inp) inp.oninput = refreshCoverage;
+  });
+  if (defaultPickup) refreshCoverage();
 
-    let pickupAddr = null;
-    let pickupFee = 0;
-    if (mode === "pickup") {
-      pickupAddr = {
+  const confirmPickupBtn = document.getElementById("confirmPickupAddrBtn");
+  if (confirmPickupBtn) {
+    confirmPickupBtn.onclick = () => {
+      const pickupAddr = {
         recipientName: document.getElementById("spName").value.trim(),
         phone: document.getElementById("spPhone").value.trim(),
         city: document.getElementById("spCity").value.trim() || "Yangon",
@@ -2262,35 +2378,64 @@ function openSellerHandoverModal(orderId, defaultPickup = false) {
         note: savedSellerAddr.note || ""
       };
       if (!pickupAddr.recipientName || !pickupAddr.phone || !pickupAddr.streetAddress) {
-        errEl.textContent = "Delivery လာယူရန် အမည်၊ ဖုန်းနံပါတ်နှင့် လိပ်စာအပြည့်အစုံ ထည့်ပေးပါ။";
+        errEl.textContent = "အမည်၊ ဖုန်းနံပါတ်နှင့် လိပ်စာအပြည့်အစုံ ထည့်ပေးပါ။";
         errEl.classList.remove("hidden");
         return;
       }
-      state.sellerPickupAddress = pickupAddr;
-      pickupFee = SELLER_PICKUP_FEE_MMK;
-    }
+      if (!isDeliveryServiceable(pickupAddr)) {
+        errEl.textContent = "ဤလိပ်စာသို့ Delivery မရောက်သဖြင့် Confirm နှိပ်မရပါ။";
+        errEl.classList.remove("hidden");
+        return;
+      }
 
-    const serviceable = mode === "pickup" ? isDeliveryServiceable(pickupAddr) : true;
-    ord.handoverMode = mode;
-    ord.pickupFeeMMK = pickupFee;
-    ord.serviceable = serviceable;
-    ord.courier = !serviceable ? "Unavailable" : mode === "pickup" ? `${courier} (Pickup)` : courier;
-    ord.trackingCode = tracking;
-    ord.handoverProofUrl = proof;
-    ord.handoverAt = new Date().toISOString();
-    ord.status = !serviceable ? "Delivery Unavailable" : "Pending Courier Verification";
-    if (!serviceable) {
-      ord.officialNote = "ဤလိပ်စာ/ဒေသသို့ Delivery ဘက်က ဝန်ဆောင်မှု မရနိုင်ပါ။";
-    } else if (mode === "pickup" && pickupAddr) {
+      state.sellerPickupAddress = pickupAddr;
+      const waybill = `EXP-PK-${String(Date.now()).slice(-6)}`;
+      ord.handoverMode = "pickup";
+      ord.pickupFeeMMK = SELLER_PICKUP_FEE_MMK;
+      ord.serviceable = true;
+      ord.courier = "Exp Delivery (Pickup Requested)";
+      ord.trackingCode = waybill;
+      ord.handoverProofUrl = "";
+      ord.handoverAt = new Date().toISOString();
+      ord.status = "Pickup Requested (Pending Courier)";
       ord.pickupLabel = `Seller Pickup (${formatAddressLine(pickupAddr)})`;
-      ord.officialNote = `Delivery က လာယူရန် စီစဉ်ပြီး (${courier} · Fee: ${formatMMK(pickupFee)})။`;
-    } else {
+      ord.officialNote = `Delivery ကို ${formatAddressLine(pickupAddr)} မှ လာယူရန် ညွှန်ကြားပြီးပါပြီ။ Delivery က လာယူပြီးမှ Tracking / ပြေစာ ပေါ်ပါမည်။`;
+      pushNotification(
+        `🚚 Delivery Pickup Instruction: "${ord.title}" ကို ${formatAddressLine(pickupAddr)} မှ လာယူရန် ညွှန်ကြားပြီးပါပြီ။`,
+        "delivery",
+        ord.id
+      );
+      saveState();
+      modal.classList.add("hidden");
+      render();
+    };
+  }
+
+  const selfBtn = document.getElementById("submitSelfHandoverBtn");
+  if (selfBtn) {
+    selfBtn.onclick = () => {
+      const courier = document.getElementById("handoverCourier").value;
+      const tracking = document.getElementById("handoverTracking").value.trim();
+      const proof = document.getElementById("handoverProof").value.trim();
+      if (!tracking || tracking.length < 6 || !proof) {
+        errEl.textContent = "Waybill နံပါတ် (အနည်းဆုံး ၆ လုံး) နှင့် ပြေစာဓာတ်ပုံ Proof နှစ်ခုလုံး ထည့်ပေးပါ။";
+        errEl.classList.remove("hidden");
+        return;
+      }
+      ord.handoverMode = "self";
+      ord.pickupFeeMMK = 0;
+      ord.serviceable = true;
+      ord.courier = courier;
+      ord.trackingCode = tracking;
+      ord.handoverProofUrl = proof;
+      ord.handoverAt = new Date().toISOString();
+      ord.status = "Pending Courier Verification";
       ord.officialNote = `ရောင်းသူက ${courier} (${tracking}) သို့ ကိုယ်တိုင်သွားအပ်ပြီးပါပြီ။`;
-    }
-    saveState();
-    modal.classList.add("hidden");
-    render();
-  };
+      saveState();
+      modal.classList.add("hidden");
+      render();
+    };
+  }
 }
 
 function openResellModal(itemId) {
@@ -3032,6 +3177,8 @@ function bindScreenEvents() {
       if (!n) return;
       n.unread = false;
       state.tab = n.targetTab || "home";
+      activeSellerAccount = null;
+      activePostThreadId = null;
       saveState();
       render();
     };
@@ -3051,6 +3198,9 @@ function bindScreenEvents() {
       render();
     };
   });
+  const editFbBtn = document.getElementById("editFbProfileBtn");
+  if (editFbBtn) editFbBtn.onclick = openFbProfileModal;
+
   const openSettingsBtn = document.getElementById("openSettingsPageBtn");
   if (openSettingsBtn) {
     openSettingsBtn.onclick = () => {
@@ -3090,18 +3240,44 @@ function bindScreenEvents() {
       render();
     };
   }
+
+  const sendOtpBtn = document.getElementById("sendOtpBtn");
+  if (sendOtpBtn) {
+    sendOtpBtn.onclick = () => {
+      const code = String(Math.floor(100000 + Math.random() * 900000));
+      state.pendingOtpCode = code;
+      state.pendingOtpExpiresAt = Date.now() + 5 * 60 * 1000;
+      pushNotification(`🔐 OTP Code: ${code} (5 minutes valid) — Password ပြောင်းရန် အသုံးပြုပါ။`, "settings");
+      saveState();
+      render();
+    };
+  }
+
   const changePassBtn = document.getElementById("changePassBtn");
   if (changePassBtn) {
     changePassBtn.onclick = () => {
       const oldP = document.getElementById("oldPassInput").value;
       const newP = document.getElementById("newPassInput").value;
+      const otp = (document.getElementById("otpInput")?.value || "").trim();
+      const otpValid =
+        state.pendingOtpCode &&
+        otp === state.pendingOtpCode &&
+        Date.now() < Number(state.pendingOtpExpiresAt || 0);
+
+      if (!otpValid) {
+        alert("OTP မှားနေသည် သို့မဟုတ် သက်တမ်းကုန်သွားပါပြီ။ OTP အသစ်တောင်းပါ။");
+        return;
+      }
       if (oldP !== state.userPassword || newP.length < 6) {
         alert("လက်ရှိ Password မှားနေသည် သို့မဟုတ် အသစ်သည် ၆ လုံးအောက် ဖြစ်နေသည်။");
         return;
       }
       state.userPassword = newP;
+      state.pendingOtpCode = "";
+      state.pendingOtpExpiresAt = 0;
       saveState();
-      alert("Password ပြောင်းပြီးပါပြီ။");
+      alert("OTP အတည်ပြုပြီး Password ပြောင်းပြီးပါပြီ။");
+      render();
     };
   }
 
@@ -3126,22 +3302,21 @@ document.querySelectorAll(".nav-item").forEach((btn) => {
 });
 
 document.addEventListener("click", (e) => {
+  const nBtn = e.target.closest("#notifBtn");
+  if (nBtn) {
+    state.tab = "notifications";
+    activeSellerAccount = null;
+    activePostThreadId = null;
+    openReactionPostId = null;
+    saveState();
+    render();
+    return;
+  }
   if (openReactionPostId && !e.target.closest(".reaction-picker-wrap")) {
     openReactionPostId = null;
     render();
   }
 });
-
-const notifBtn = document.getElementById("notifBtn");
-if (notifBtn) {
-  notifBtn.onclick = () => {
-    state.tab = "notifications";
-    activeSellerAccount = null;
-    activePostThreadId = null;
-    saveState();
-    render();
-  };
-}
 
 const closeModalBtn = document.getElementById("closeModalBtn");
 if (closeModalBtn) {
@@ -3170,7 +3345,7 @@ window.addEventListener(
   { passive: true }
 );
 
-setInterval(() => {
+function syncLiveTimers() {
   applyExpiredStorageFees(false);
   processSellerHandoverTimeouts(false);
   processAutoReleases(false);
@@ -3192,15 +3367,23 @@ setInterval(() => {
   if (featTimer && state.auction?.endsAt) {
     featTimer.textContent = formatCountdown(state.auction.endsAt);
   }
-  if (state.tab === "warehouse") {
-    const dot = document.getElementById("notifDot");
-    const disputeCount = state.escrowOrders.filter((o) => o.status === "Dispute Review").length;
-    const unread = (state.notifications || []).filter((n) => n.unread).length + disputeCount;
-    if (dot) {
-      dot.textContent = unread;
-      dot.classList.toggle("hidden", unread === 0);
-    }
+  applyShellPrefs();
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) {
+    state = loadState();
+    syncLiveTimers();
+    render();
   }
-}, 1000);
+});
+
+window.addEventListener("pageshow", () => {
+  state = loadState();
+  syncLiveTimers();
+  render();
+});
+
+setInterval(syncLiveTimers, 1000);
 
 render();
