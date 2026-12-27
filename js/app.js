@@ -1,6 +1,7 @@
 const SESSION_KEY = "bmk_session_v1";
-const STATE_KEY = "bmk_state_v16";
+const STATE_KEY = "bmk_state_v17";
 const PREV_STATE_KEYS = [
+  "bmk_state_v16",
   "bmk_state_v15",
   "bmk_state_v14",
   "bmk_state_v13",
@@ -189,6 +190,7 @@ function normalizeWarehouseItem(item, index) {
     new Date(new Date(purchasedAt).getTime() + WITHDRAW_WINDOW_MS).toISOString();
   return {
     id: item.id || `wh_${Date.now()}_${index}`,
+    postId: item.postId || "",
     orderId: item.orderId || "",
     title: item.title || "Item",
     price: Number(item.price || 0),
@@ -480,6 +482,7 @@ function settleAuctionLot(lot, isFeatured = false) {
     routeType: "BMK_OFFICE_TO_BUYER",
     serviceable: hasSavedDeliveryAddress(buyerAddr) ? isDeliveryServiceable(buyerAddr) : true,
     handoverMode: lot.handoverMode || "pending",
+    pickupConfirmed: false,
     pickupFeeMMK: Number(lot.pickupFeeMMK || 0),
     pickupLabel: pickupText,
     dropoffLabel: hasSavedDeliveryAddress(buyerAddr)
@@ -800,6 +803,7 @@ function createAutoDeliveryOrder(item, addr, routeType) {
         : "Exp Delivery (Auto)",
     trackingCode: waybill,
     handoverProofUrl: existingOrd?.handoverProofUrl || "",
+    pickupConfirmed: Boolean(existingOrd?.pickupConfirmed),
     pickupFeeMMK: isPickupByCourier ? SELLER_PICKUP_FEE_MMK : Number(existingOrd?.pickupFeeMMK || 0),
     status: !serviceable
       ? "Delivery Unavailable"
@@ -1266,6 +1270,8 @@ function renderWarehouse() {
         <div class="warehouse-group-title">${escapeHtml(groupName)} (${groupItems.length})</div>
         ${groupItems
           .map((item) => {
+            const isStock = item.folder === "Stock";
+            const isSoldout = item.folder === "Soldout";
             const inBox = state.boxDraftIds.includes(item.id);
             const lock = item.lockedAction || (inBox ? "box" : null);
             const isLockedByOther = (actionName) => lock !== null && lock !== actionName;
@@ -1277,20 +1283,18 @@ function renderWarehouse() {
                   ? `1. ထုတ်ယူမယ် (${formatCountdown(item.withdrawDeadline)})`
                   : "1. BMK ရုံးမှ ထုတ်ယူမယ် (Auto Delivery)";
 
-            return `
-            <article class="card card-row">
-              <div class="thumb">${escapeHtml(item.emoji)}</div>
-              <div style="flex:1">
-                <strong>${escapeHtml(item.title)}</strong>
-                <div class="price">ဝယ်ရင်း: ${formatMMK(item.price)}</div>
-                <div class="warehouse-item-meta">
-                  <span class="status-badge ${item.status.startsWith("Auto-Dispatched") || item.status === "Pickup Requested (Pending Courier)" || item.status === "Shipping from BMK Office" ? "done" : item.status === "Delivery Unavailable" || item.status === "Returned to Seller Warehouse" ? "dispute" : item.status === "Stored at BMK Office" ? "courier" : ""}">${escapeHtml(item.status)}</span>
-                  <span class="type-pill">${escapeHtml(item.category)}</span>
-                  <span class="type-pill">${item.folder ? `📁 ${escapeHtml(item.folder)}` : "Auto Category"}</span>
-                  ${item.trackingCode ? `<span class="type-pill">🔖 ${escapeHtml(item.trackingCode)}</span>` : ""}
-                  ${item.storageFeeApplied ? `<span class="status-badge dispute">0.1% Fee: ${formatMMK(item.storageFeeMMK)}</span>` : ""}
+            let actionsHtml = "";
+            if (isStock) {
+              actionsHtml = `<div class="muted" style="margin-top:8px">🛒 အခြားသူ ဝယ်ယူခြင်း မရှိသေးပါ (Soldout ဖြစ်မှ Delivery ခလုပ်များ ပေါ်လာပါမည်)</div>`;
+            } else if (isSoldout) {
+              actionsHtml = `
+                <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+                  <button type="button" class="btn btn-outline" data-seller-handover="${escapeHtml(item.orderId)}">📤 ပစ္စည်းအပ်မည်</button>
+                  <button type="button" class="btn btn-accent" data-seller-pickup-direct="${escapeHtml(item.orderId)}">🚚 Delivery ကလာယူမည်</button>
                 </div>
-
+              `;
+            } else {
+              actionsHtml = `
                 <div class="warehouse-action-grid">
                   <button type="button" class="wh-act-btn ${lock === "withdraw" ? "selected-lock" : ""} ${isLockedByOther("withdraw") ? "locked" : ""}" data-wh-withdraw="${escapeHtml(item.id)}" ${isLockedByOther("withdraw") ? "disabled" : ""}>${escapeHtml(withdrawLabel)}</button>
                   <button type="button" class="wh-act-btn accent ${lock === "resell" ? "selected-lock" : ""} ${isLockedByOther("resell") ? "locked" : ""}" data-wh-resell="${escapeHtml(item.id)}" ${isLockedByOther("resell") ? "disabled" : ""}>2. ပြန်ရောင်းမည်</button>
@@ -1302,6 +1306,24 @@ function renderWarehouse() {
                   <button type="button" class="mini-react-btn" data-wh-folder-edit="${escapeHtml(item.id)}">📁 Folder သတ်မှတ်/ပြောင်း</button>
                   <button type="button" class="mini-react-btn" data-wh-pickup="${escapeHtml(item.id)}" ${isLockedByOther("withdraw") ? "disabled" : ""}>🚚 Delivery ကလာယူမည်</button>
                 </div>
+              `;
+            }
+
+            return `
+            <article class="card card-row">
+              <div class="thumb">${escapeHtml(item.emoji)}</div>
+              <div style="flex:1">
+                <strong>${escapeHtml(item.title)}</strong>
+                <div class="price">${isStock ? "ရောင်းဈေး" : "ဝယ်ရင်း"}: ${formatMMK(item.price)}</div>
+                <div class="muted" style="font-size:12px;margin-top:4px;color:#d97706">📢 Delivery ဝန်ဆောင်ခတိုင်းကို ရောင်းသူဘက်က ရှင်းပေးရပါမည်။</div>
+                <div class="warehouse-item-meta">
+                  <span class="status-badge ${isSoldout ? "courier" : isStock ? "" : item.status.startsWith("Auto-Dispatched") || item.status === "Pickup Requested (Pending Courier)" || item.status === "Shipping from BMK Office" ? "done" : item.status === "Delivery Unavailable" || item.status === "Returned to Seller Warehouse" ? "dispute" : item.status === "Stored at BMK Office" ? "courier" : ""}">${escapeHtml(item.status)}</span>
+                  <span class="type-pill">${escapeHtml(item.category)}</span>
+                  <span class="type-pill">${item.folder ? `📁 ${escapeHtml(item.folder)}` : "Auto Category"}</span>
+                  ${item.trackingCode ? `<span class="type-pill">🔖 ${escapeHtml(item.trackingCode)}</span>` : ""}
+                  ${item.storageFeeApplied ? `<span class="status-badge dispute">0.1% Fee: ${formatMMK(item.storageFeeMMK)}</span>` : ""}
+                </div>
+                ${actionsHtml}
               </div>
             </article>
           `;
@@ -1435,6 +1457,11 @@ function renderDeliveryPage() {
                           <button type="button" class="btn btn-outline" data-seller-handover="${escapeHtml(ord.id)}">📤 ပစ္စည်းအပ်မည်</button>
                           <button type="button" class="btn btn-accent" data-seller-pickup-direct="${escapeHtml(ord.id)}">🚚 Delivery ကလာယူမည်</button>
                         `
+                        : ""
+                    }
+                    ${
+                      isSeller && ord.status === "Pickup Requested (Pending Courier)"
+                        ? `<button type="button" class="btn btn-primary" data-seller-handover="${escapeHtml(ord.id)}">🧾 Code & ပြေစာဖြည့်ပြီး အပ်ပြီးကြောင်းတင်မည်</button>`
                         : ""
                     }
                     ${
@@ -1980,19 +2007,18 @@ function openWithdrawWithAddressModal(itemId, forceEdit = false, pickupMode = fa
 
   const commitWithdraw = (addrToUse) => {
     const serviceable = isDeliveryServiceable(addrToUse);
-    const ord = createAutoDeliveryOrder(item, addrToUse, routeType);
-    item.lockedAction = "withdraw";
-    item.serviceable = serviceable;
-    item.status = !serviceable
-      ? "Delivery Unavailable"
-      : pickupMode
-        ? "Pickup Requested (Pending Courier)"
-        : routeType === "BMK_OFFICE_TO_BUYER"
-          ? "Auto-Dispatched (BMK Office)"
-          : "Auto-Dispatched (Direct)";
-    item.deliveryAddress = { ...addrToUse };
-    item.trackingCode = ord.trackingCode;
-    state.warehouse[idx] = item;
+    createAutoDeliveryOrder(item, addrToUse, routeType);
+
+    if (serviceable) {
+      state.warehouse = state.warehouse.filter((w) => w.id !== itemId);
+      state.boxDraftIds = state.boxDraftIds.filter((id) => id !== itemId);
+    } else {
+      item.serviceable = false;
+      item.status = "Delivery Unavailable";
+      item.deliveryAddress = { ...addrToUse };
+      state.warehouse[idx] = item;
+    }
+
     saveState();
     document.getElementById("utilityModal").classList.add("hidden");
     state.tab = "delivery";
@@ -2004,7 +2030,7 @@ function openWithdrawWithAddressModal(itemId, forceEdit = false, pickupMode = fa
     modal.querySelector(".modal-card").classList.remove("lightbox-card");
     document.getElementById("modalTitle").textContent = pickupMode
       ? "Delivery ကလာယူမည် · လိပ်စာအတည်ပြု"
-      : "ထုတ်ယူရန် · လိပ်စာအတည်ပြု";
+      : "BMK ရုံးမှ ထုတ်ယူမည် · လိပ်စာအတည်ပြု";
     const ok = isDeliveryServiceable(savedAddr);
     document.getElementById("modalBody").innerHTML = `
       <div class="checkout-summary">
@@ -2094,15 +2120,16 @@ function openCreatePostModal() {
     }
 
     const author = session.name || "Demo Member";
+    const postId = `p_${Date.now()}`;
     state.posts.unshift({
-      id: `p_${Date.now()}`,
+      id: postId,
       type,
       seller: author,
       time: "Just now",
       privacy: "Public",
       audience: "public",
       city,
-      category: "General",
+      category: "Stock",
       captionMy: caption,
       captionEn: caption,
       price,
@@ -2113,6 +2140,29 @@ function openCreatePostModal() {
       comments: [],
       shares: 0
     });
+
+    state.warehouse.unshift(
+      normalizeWarehouseItem(
+        {
+          id: `stk_${postId}`,
+          postId,
+          orderId: "",
+          title: caption,
+          price,
+          emoji: type === "video" ? "🎥" : "📦",
+          mediaUrl: url,
+          seller: author,
+          city,
+          category: "Stock",
+          folder: "Stock",
+          lockedAction: null,
+          status: "Stock (On Sale)",
+          purchasedAt: new Date().toISOString()
+        },
+        0
+      )
+    );
+
     saveState();
     modal.classList.add("hidden");
     render();
@@ -2234,6 +2284,7 @@ function openBuyConfirmModal(postId) {
       courier: "",
       trackingCode: "",
       handoverProofUrl: "",
+      pickupConfirmed: false,
       pickupFeeMMK: 0,
       status: "Escrow Held",
       courierDeliveredReported: false,
@@ -2245,6 +2296,18 @@ function openBuyConfirmModal(postId) {
       officialNote: "ရောင်းသူသည် ၂၄ နာရီအတွင်း Delivery အပ်ရမည်။ မအပ်ပါက Warehouse ထဲ ပြန်ထည့်ပြီး ငွေပြန်အမ်းမည်။",
       createdAt: purchasedAt
     });
+
+    const stkIdx = state.warehouse.findIndex(
+      (w) => (w.postId === post.id || w.id === `stk_${post.id}`) && w.folder === "Stock"
+    );
+    if (stkIdx >= 0) {
+      state.warehouse[stkIdx] = {
+        ...normalizeWarehouseItem(state.warehouse[stkIdx], stkIdx),
+        orderId,
+        folder: "Soldout",
+        status: "Soldout (Pending Delivery)"
+      };
+    }
 
     state.warehouse.unshift(
       normalizeWarehouseItem(
@@ -2290,6 +2353,8 @@ function openSellerHandoverModal(orderId, defaultPickup = false) {
   const ord = state.escrowOrders.find((x) => x.id === orderId);
   if (!ord) return;
   const savedSellerAddr = getNormalizedAddress("seller");
+  const pickupConfirmed = Boolean(ord.handoverMode === "pickup" && ord.pickupConfirmed);
+
   const modal = document.getElementById("utilityModal");
   modal.querySelector(".modal-card").classList.remove("lightbox-card");
   document.getElementById("modalTitle").textContent = "Delivery သို့ ပစ္စည်းအပ်နှံရန်";
@@ -2297,13 +2362,14 @@ function openSellerHandoverModal(orderId, defaultPickup = false) {
     <div class="checkout-summary">
       <div class="checkout-row"><span class="muted">ပစ္စည်း</span><strong>${escapeHtml(ord.title)}</strong></div>
       <div class="checkout-row"><span class="muted">ပို့ဆောင်မည့်နေရာ</span><strong>${escapeHtml(ord.dropoffLabel || ord.deliveryRoute || "BMK Office")}</strong></div>
+      <div class="checkout-row"><span class="muted">Delivery ဝန်ဆောင်ခ</span><strong>ရောင်းသူဘက်က ရှင်းပေးရမည်</strong></div>
     </div>
     <select id="handoverModeSelect" class="input">
-      <option value="self" ${!defaultPickup ? "selected" : ""}>ကိုယ်တိုင်သွားအပ်မည်</option>
-      <option value="pickup" ${defaultPickup ? "selected" : ""}>Delivery ကလာယူမည် (Pickup Fee ${formatMMK(SELLER_PICKUP_FEE_MMK)})</option>
+      <option value="self" ${!defaultPickup && !pickupConfirmed ? "selected" : ""}>ကိုယ်တိုင်သွားအပ်မည်</option>
+      <option value="pickup" ${defaultPickup || pickupConfirmed ? "selected" : ""}>Delivery ကလာယူမည် (Pickup Fee ${formatMMK(SELLER_PICKUP_FEE_MMK)})</option>
     </select>
 
-    <div id="sellerPickupAddressSection" class="${defaultPickup ? "" : "hidden"}" style="margin-bottom:10px">
+    <div id="sellerPickupAddressSection" class="${defaultPickup || pickupConfirmed ? "" : "hidden"}" style="margin-bottom:10px">
       <div class="muted" style="margin-bottom:6px">📍 Delivery လာယူမည့် လိပ်စာ (တစ်ခါထည့် အမြဲသုံး · Edit)</div>
       <input id="spName" class="input" placeholder="အမည်" value="${escapeHtml(savedSellerAddr.recipientName)}" />
       <input id="spPhone" class="input" placeholder="ဖုန်းနံပါတ်" value="${escapeHtml(savedSellerAddr.phone)}" />
@@ -2314,15 +2380,18 @@ function openSellerHandoverModal(orderId, defaultPickup = false) {
       <button type="button" id="confirmPickupAddrBtn" class="btn btn-accent" style="width:100%">Confirm Address</button>
     </div>
 
-    <div id="selfHandoverSection" class="${defaultPickup ? "hidden" : ""}">
+    <div id="selfHandoverSection" class="${defaultPickup && !pickupConfirmed ? "hidden" : ""}">
+      <div class="muted" style="margin-bottom:6px">
+        ${pickupConfirmed ? "✅ လိပ်စာအတည်ပြုပြီးပါပြီ။ Delivery က လာယူပြီး Code နှင့် ပြေစာပုံ ပေးပြီးမှ အောက်တွင်ဖြည့်၍ အပ်ပြီးကြောင်း နှိပ်ပါ။" : "Delivery ကိုယ်တိုင်အပ်ပြီး ရရှိသော အချက်အလက်များကို ဖြည့်ပါ။"}
+      </div>
       <select id="handoverCourier" class="input">
         <option value="Exp Delivery">Exp Delivery</option>
         <option value="KEX Express">KEX Express</option>
         <option value="Flash Express">Flash Express</option>
         <option value="Royal Express">Royal Express</option>
       </select>
-      <input id="handoverTracking" class="input" placeholder="Tracking / Waybill နံပါတ် (အနည်းဆုံး ၆ လုံး)" />
-      <input id="handoverProof" class="input" placeholder="ပြေစာဓာတ်ပုံ Link / Proof URL" />
+      <input id="handoverTracking" class="input" placeholder="Tracking / Waybill နံပါတ် (အနည်းဆုံး ၆ လုံး)" value="${escapeHtml(ord.trackingCode || "")}" />
+      <input id="handoverProof" class="input" placeholder="ပြေစာဓာတ်ပုံ Link / Proof URL" value="${escapeHtml(ord.handoverProofUrl || "")}" />
       <button type="button" id="submitSelfHandoverBtn" class="btn btn-primary" style="width:100%">အပ်နှံပြီးကြောင်း တင်မည်</button>
     </div>
 
@@ -2345,7 +2414,7 @@ function openSellerHandoverModal(orderId, defaultPickup = false) {
     const btn = document.getElementById("confirmPickupAddrBtn");
     if (el) {
       el.textContent = ok
-        ? "✅ Delivery ရောက်သောနေရာ — Confirm နှိပ်ပြီး Delivery ကို လာယူရန် ညွှန်ကြားနိုင်သည်။"
+        ? "✅ Delivery ရောက်သောနေရာ — Confirm နှိပ်ပြီး လာယူရန် ညွှန်ကြားနိုင်သည်။"
         : "❌ Delivery မရောက်သောနေရာ — Confirm နှိပ်မရပါ။";
       el.style.color = ok ? "#16a34a" : "#dc2626";
     }
@@ -2355,7 +2424,7 @@ function openSellerHandoverModal(orderId, defaultPickup = false) {
   modeSelect.onchange = () => {
     const isPick = modeSelect.value === "pickup";
     pickupSec.classList.toggle("hidden", !isPick);
-    selfSec.classList.toggle("hidden", isPick);
+    selfSec.classList.toggle("hidden", isPick && !ord.pickupConfirmed);
     errEl.classList.add("hidden");
     if (isPick) refreshCoverage();
   };
@@ -2364,7 +2433,7 @@ function openSellerHandoverModal(orderId, defaultPickup = false) {
     const inp = document.getElementById(id);
     if (inp) inp.oninput = refreshCoverage;
   });
-  if (defaultPickup) refreshCoverage();
+  if (defaultPickup || pickupConfirmed) refreshCoverage();
 
   const confirmPickupBtn = document.getElementById("confirmPickupAddrBtn");
   if (confirmPickupBtn) {
@@ -2389,25 +2458,24 @@ function openSellerHandoverModal(orderId, defaultPickup = false) {
       }
 
       state.sellerPickupAddress = pickupAddr;
-      const waybill = `EXP-PK-${String(Date.now()).slice(-6)}`;
       ord.handoverMode = "pickup";
+      ord.pickupConfirmed = true;
       ord.pickupFeeMMK = SELLER_PICKUP_FEE_MMK;
       ord.serviceable = true;
       ord.courier = "Exp Delivery (Pickup Requested)";
-      ord.trackingCode = waybill;
-      ord.handoverProofUrl = "";
       ord.handoverAt = new Date().toISOString();
       ord.status = "Pickup Requested (Pending Courier)";
       ord.pickupLabel = `Seller Pickup (${formatAddressLine(pickupAddr)})`;
-      ord.officialNote = `Delivery ကို ${formatAddressLine(pickupAddr)} မှ လာယူရန် ညွှန်ကြားပြီးပါပြီ။ Delivery က လာယူပြီးမှ Tracking / ပြေစာ ပေါ်ပါမည်။`;
+      ord.officialNote = `Delivery ကို ${formatAddressLine(pickupAddr)} မှ လာယူရန် ညွှန်ကြားပြီးပါပြီ။ လာယူပြီး Code နှင့် ပြေစာပုံ ရရှိမှ ဖြည့်၍ အပ်ပြီးကြောင်း တင်ပါ။`;
       pushNotification(
         `🚚 Delivery Pickup Instruction: "${ord.title}" ကို ${formatAddressLine(pickupAddr)} မှ လာယူရန် ညွှန်ကြားပြီးပါပြီ။`,
         "delivery",
         ord.id
       );
       saveState();
-      modal.classList.add("hidden");
-      render();
+
+      selfSec.classList.remove("hidden");
+      errEl.classList.add("hidden");
     };
   }
 
@@ -2422,15 +2490,13 @@ function openSellerHandoverModal(orderId, defaultPickup = false) {
         errEl.classList.remove("hidden");
         return;
       }
-      ord.handoverMode = "self";
-      ord.pickupFeeMMK = 0;
       ord.serviceable = true;
       ord.courier = courier;
       ord.trackingCode = tracking;
       ord.handoverProofUrl = proof;
       ord.handoverAt = new Date().toISOString();
       ord.status = "Pending Courier Verification";
-      ord.officialNote = `ရောင်းသူက ${courier} (${tracking}) သို့ ကိုယ်တိုင်သွားအပ်ပြီးပါပြီ။`;
+      ord.officialNote = `ရောင်းသူက ${courier} (${tracking}) သို့ အပ်နှံပြီးကြောင်း တင်ပြပြီးပါပြီ။`;
       saveState();
       modal.classList.add("hidden");
       render();
