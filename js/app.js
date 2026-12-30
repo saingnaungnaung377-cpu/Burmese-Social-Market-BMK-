@@ -1070,6 +1070,10 @@ function applyShellPrefs() {
     btn.classList.toggle("active", btn.dataset.tab === state.tab);
   });
 
+  document.querySelectorAll("[data-open-tab]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.openTab === state.tab);
+  });
+
   const titles = {
     home: activeSellerAccount
       ? `${activeSellerAccount} · Account`
@@ -2244,7 +2248,6 @@ function renderAccount() {
         <div class="muted" style="margin-top:4px">📦 Seller Pickup Address: ${escapeHtml(hasSavedDeliveryAddress(sellerAddr) ? formatAddressLine(sellerAddr) : "မထည့်ရသေးပါ")}</div>
         <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">
           <button type="button" id="accountCreatePostBtn" class="btn btn-primary">+ Post တင်ရန်</button>
-          <button type="button" id="openBankPageBtn" class="btn btn-accent">🏦 ဘဏ်စာမျက်နှာ</button>
           <button type="button" id="editFbProfileBtn" class="btn btn-outline">✏️ Edit Profile</button>
           <button type="button" id="openSettingsPageBtn" class="btn btn-outline">⚙️ Settings</button>
           <button type="button" id="editAccountAddressBtn" class="btn btn-outline">Edit Buyer Address</button>
@@ -3444,15 +3447,6 @@ function bindScreenEvents() {
     };
   }
 
-  const openBankBtn = document.getElementById("openBankPageBtn");
-  if (openBankBtn) {
-    openBankBtn.onclick = () => {
-      state.tab = "bank";
-      saveState();
-      render();
-    };
-  }
-
   document.querySelectorAll("[data-open-privacy]").forEach((btn) => {
     btn.onclick = () => openPrivacyModal(btn.dataset.openPrivacy);
   });
@@ -4091,6 +4085,16 @@ document.querySelectorAll(".nav-item").forEach((btn) => {
 });
 
 document.addEventListener("click", (e) => {
+  const topTabBtn = e.target.closest("[data-open-tab]");
+  if (topTabBtn) {
+    state.tab = topTabBtn.dataset.openTab;
+    activeSellerAccount = null;
+    activePostThreadId = null;
+    openReactionPostId = null;
+    saveState();
+    render();
+    return;
+  }
   const nBtn = e.target.closest("#notifBtn");
   if (nBtn) {
     state.tab = "notifications";
