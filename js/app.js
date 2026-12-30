@@ -1,6 +1,7 @@
 const SESSION_KEY = "bmk_session_v1";
-const STATE_KEY = "bmk_state_v17";
+const STATE_KEY = "bmk_state_v18";
 const PREV_STATE_KEYS = [
+  "bmk_state_v17",
   "bmk_state_v16",
   "bmk_state_v15",
   "bmk_state_v14",
@@ -19,6 +20,10 @@ const AUTO_RELEASE_MS = 60 * 60 * 1000;
 const SELLER_HANDOVER_DEADLINE_MS = 24 * 60 * 60 * 1000;
 const WITHDRAW_WINDOW_MS = 60 * 60 * 1000;
 const AUCTION_DURATION_MS = 24 * 60 * 60 * 1000;
+const NOTIF_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const DEMO_TOPUP_LIMIT_MMK = 50000;
+const DEMO_TOPUP_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+const REAL_CASH_ENABLED = false;
 const FEE_RATE = 0.001;
 const SELLER_PICKUP_FEE_MMK = 1500;
 
@@ -126,6 +131,8 @@ const defaultState = {
   escrowMMK: 0,
   sellerWalletMMK: 0,
   bmkPlatformFeeMMK: 0,
+  deliveryFeeCollectedMMK: 0,
+  lastDemoTopupAt: null,
   bankPin: "123456",
   userPassword: "password123",
   pendingOtpCode: "",
@@ -195,7 +202,9 @@ const defaultState = {
     id: n.id || `n_init_${i}`,
     text: n.text || "",
     time: n.time || new Date().toLocaleString(),
+    createdAt: new Date().toISOString(),
     unread: Boolean(n.unread),
+    isFinance: false,
     targetTab: n.targetTab || "home",
     targetId: n.targetId || ""
   }))
@@ -303,7 +312,9 @@ function loadState() {
       id: n.id || `n_${i}`,
       text: n.text || "",
       time: n.time || "Earlier",
+      createdAt: n.createdAt || new Date().toISOString(),
       unread: Boolean(n.unread),
+      isFinance: Boolean(n.isFinance),
       targetTab: n.targetTab || "home",
       targetId: n.targetId || ""
     }));
@@ -322,6 +333,7 @@ let activeReplyCommentId = null;
 let lastScrollY = window.scrollY;
 let searchBarVisible = true;
 let accountSubTab = "posts";
+let callTimerInterval = null;
 
 function saveState() {
   try {
@@ -408,17 +420,7 @@ function formatDateTimeLabel(iso) {
   });
 }
 
-function formatDateLabel(iso) {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "Recent";
-  return d.toLocaleDateString(state.lang === "my" ? "my-MM" : "en-US", {
-    year: "numeric",
-    month: "short",
-    day: "numeric"
-  });
-}
-
-function pushNotification(text, targetTab = "home", targetId = "") {
+function pushNotification(text, targetTab = "home", targetId = "", isFinance = false) {
   const nowIso = new Date().toISOString();
   state.notifications.unshift({
     id: `n_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -426,9 +428,25 @@ function pushNotification(text, targetTab = "home", targetId = "") {
     time: formatDateTimeLabel(nowIso),
     createdAt: nowIso,
     unread: true,
+    isFinance: Boolean(isFinance),
     targetTab,
     targetId
   });
+}
+
+function pruneExpiredNotifications(shouldRender = false) {
+  const now = Date.now();
+  const before = (state.notifications || []).length;
+  state.notifications = (state.notifications || []).filter((n) => {
+    if (n.isFinance) return true;
+    const createdMs = new Date(n.createdAt || now).getTime();
+    if (Number.isNaN(createdMs)) return true;
+    return now - createdMs < NOTIF_RETENTION_MS;
+  });
+  if (state.notifications.length !== before) {
+    saveState();
+    if (shouldRender) render();
+  }
 }
 
 function formatCountdown(targetIso) {
@@ -542,7 +560,8 @@ function releaseEscrowToSeller(ord, noteText) {
 
   state.escrowMMK = Math.max(0, state.escrowMMK - ord.price);
   state.sellerWalletMMK = (state.sellerWalletMMK || 0) + netToSeller;
-  state.bmkPlatformFeeMMK = (state.bmkPlatformFeeMMK || 0) + sellerFee + pickupFee;
+  state.bmkPlatformFeeMMK = (state.bmkPlatformFeeMMK || 0) + sellerFee;
+  state.deliveryFeeCollectedMMK = (state.deliveryFeeCollectedMMK || 0) + pickupFee;
 
   ord.sellerFeeMMK = sellerFee;
   ord.netSellerPayoutMMK = netToSeller;
@@ -551,9 +570,10 @@ function releaseEscrowToSeller(ord, noteText) {
   ord.officialNote = `${noteText} (BMK 0.1%: ${formatMMK(sellerFee)} · Delivery Fee → BMK: ${formatMMK(pickupFee)} · ရောင်းသူရငွေ: ${formatMMK(netToSeller)})`;
 
   pushNotification(
-    `💰 Escrow Released: ${ord.title} အတွက် ရောင်းသူထံ ${formatMMK(netToSeller)} လွှဲပြီး (BMK ရငွေ: ${formatMMK(sellerFee + pickupFee)})။`,
-    "delivery",
-    ord.id
+    `💰 Escrow Released: ${ord.title} အတွက် ရောင်းသူထံ ${formatMMK(netToSeller)} လွှဲပြီး (BMK ဝန်ဆောင်ခ: ${formatMMK(sellerFee)} · Delivery: ${formatMMK(pickupFee)})။`,
+    "bank",
+    ord.id,
+    true
   );
   return true;
 }
@@ -608,7 +628,8 @@ function settleAuctionLot(lot, isFeatured = false) {
     pushNotification(
       `🔨 လေလံ "${title}" မှာ ဈေးခေါ်သူမရှိဘဲ အချိန်ပြည့်သွားသဖြင့် ${lot.seller} ရဲ့ Warehouse ထဲ အလိုလျောက် ပြန်ရောက်သွားပါပြီ။`,
       "warehouse",
-      lot.id
+      lot.id,
+      false
     );
     return true;
   }
@@ -746,12 +767,14 @@ function settleAuctionLot(lot, isFeatured = false) {
   pushNotification(
     `🏆 လေလံအနိုင်ရရှိခြင်း: "${title}" ကို ${winner} က ${formatMMK(finalAmount)} ဖြင့် အနိုင်ရရှိပါသည်။`,
     "auction",
-    lot.id
+    lot.id,
+    true
   );
   pushNotification(
     `📤 ရောင်းသူအသိပေးချက် (${lot.seller}): "${title}" လေလံအောင်သွားပါပြီ။ Warehouse ထဲတွင် Delivery အပ်ပေးပါ။`,
     "warehouse",
-    orderId
+    orderId,
+    false
   );
   return true;
 }
@@ -800,7 +823,8 @@ function placeBidOnLot(lot, amount, isFeatured = false) {
   pushNotification(
     `🔨 Bid Placed: "${lot.title || lot.item}" အတွက် ${me} က ${formatMMK(amount)} တင်လိုက်ပါပြီ။`,
     "auction",
-    lot.id
+    lot.id,
+    true
   );
   saveState();
   return true;
@@ -881,8 +905,9 @@ function processSellerHandoverTimeouts(shouldRender = false) {
 
       pushNotification(
         `💸 ငွေပြန်အမ်းပြီး: ရောင်းသူက ၂၄ နာရီအတွင်း "${ord.title}" ကို Delivery မအပ်သဖြင့် ${formatMMK(ord.price)} ကို သင့် Wallet ထဲ ပြန်ထည့်ပြီး ပစ္စည်းကို ဖျက်လိုက်ပါပြီ။`,
-        "delivery",
-        ord.id
+        "bank",
+        ord.id,
+        true
       );
       changed = true;
     }
@@ -1025,7 +1050,8 @@ function createAutoDeliveryOrder(item, addr, routeType) {
       ? `🚚 Delivery Instruction: "${item.title}" (${waybill}) — ${pickupLabel} → ${dropoffLabel}`
       : `⚠️ Delivery Unavailable: "${item.title}" အတွက် လိပ်စာသို့ Delivery ဝန်ဆောင်မှု မရောက်နိုင်ပါ။`,
     "delivery",
-    orderId
+    orderId,
+    false
   );
   return payload;
 }
@@ -1055,6 +1081,7 @@ function applyShellPrefs() {
     auction: state.lang === "my" ? "လေလံဈေးကွက်" : "Auction",
     chat: "Messenger",
     notifications: state.lang === "my" ? "အသိပေးချက်များ" : "Notifications",
+    bank: state.lang === "my" ? "ဘဏ်စာမျက်နှာ" : "Bank",
     settings: "Settings & Privacy",
     account: state.lang === "my" ? "အကောင့်" : "Account"
   };
@@ -1541,7 +1568,7 @@ function renderWarehouse() {
       <div class="warehouse-stats">
         <div class="stat-box"><span class="muted">Items</span><strong>${visibleItems.length}</strong></div>
         <div class="stat-box"><span class="muted">Escrow Held</span><strong>${formatMMK(state.escrowMMK)}</strong></div>
-        <div class="stat-box"><span class="muted">BMK Fee & Delivery</span><strong>${formatMMK(state.bmkPlatformFeeMMK)}</strong></div>
+        <div class="stat-box"><span class="muted">BMK Fee & Delivery</span><strong>${formatMMK((state.bmkPlatformFeeMMK || 0) + (state.deliveryFeeCollectedMMK || 0))}</strong></div>
       </div>
       <div class="muted" style="margin-top:6px">Total Warehouse Value: ${formatMMK(totalSpent)}</div>
     </div>
@@ -1830,13 +1857,93 @@ function renderAuction() {
   `;
 }
 
+function openCallModal(thread, mode) {
+  if (callTimerInterval) {
+    clearInterval(callTimerInterval);
+    callTimerInterval = null;
+  }
+  const isVideo = mode === "video";
+  const modal = document.getElementById("utilityModal");
+  modal.querySelector(".modal-card").classList.remove("lightbox-card");
+  document.getElementById("modalTitle").textContent = isVideo ? "📹 Video Call" : "📞 Audio Call";
+  document.getElementById("modalBody").innerHTML = `
+    <div style="text-align:center;padding:18px 8px">
+      <div style="position:relative;display:inline-block;margin-bottom:12px">
+        <img src="${escapeHtml(resolveMediaUrl(thread.avatar || DEFAULT_AVATAR))}" alt="${escapeHtml(thread.name)}" style="width:96px;height:96px;border-radius:50%;object-fit:cover;border:3px solid #1877f2" />
+        ${isVideo ? `<span style="position:absolute;right:0;bottom:0;background:#1877f2;color:#fff;font-size:11px;padding:3px 7px;border-radius:999px">CAM</span>` : ""}
+      </div>
+      <h3 style="margin:0">${escapeHtml(thread.name)}</h3>
+      <div id="callStatusLabel" class="muted" style="margin-top:4px">${isVideo ? "Video ခေါ်ဆိုနေသည်..." : "Audio ခေါ်ဆိုနေသည်..."}</div>
+      <div id="callDurationLabel" style="font-size:18px;font-weight:700;margin-top:8px">00:00</div>
+      <div style="display:flex;gap:10px;justify-content:center;margin-top:18px">
+        <button type="button" id="toggleMuteCallBtn" class="btn btn-outline">🎤 Mute</button>
+        ${isVideo ? `<button type="button" id="toggleCamCallBtn" class="btn btn-outline">📷 Camera Off</button>` : ""}
+        <button type="button" id="endCallBtn" class="btn btn-primary" style="background:#dc2626;border-color:#dc2626">📵 ဖုန်းချမည်</button>
+      </div>
+    </div>
+  `;
+  modal.classList.remove("hidden");
+
+  let sec = 0;
+  let muted = false;
+  let camOff = false;
+  const statusEl = document.getElementById("callStatusLabel");
+  const durEl = document.getElementById("callDurationLabel");
+
+  const ringTimeout = setTimeout(() => {
+    if (statusEl) statusEl.textContent = isVideo ? "Video Call ချိတ်ဆက်ပြီး" : "Audio Call ချိတ်ဆက်ပြီး";
+  }, 1200);
+
+  callTimerInterval = setInterval(() => {
+    sec += 1;
+    const mm = String(Math.floor(sec / 60)).padStart(2, "0");
+    const ss = String(sec % 60).padStart(2, "0");
+    if (durEl) durEl.textContent = `${mm}:${ss}`;
+  }, 1000);
+
+  const muteBtn = document.getElementById("toggleMuteCallBtn");
+  if (muteBtn) {
+    muteBtn.onclick = () => {
+      muted = !muted;
+      muteBtn.textContent = muted ? "🔇 Unmute" : "🎤 Mute";
+    };
+  }
+  const camBtn = document.getElementById("toggleCamCallBtn");
+  if (camBtn) {
+    camBtn.onclick = () => {
+      camOff = !camOff;
+      camBtn.textContent = camOff ? "📷 Camera On" : "📷 Camera Off";
+    };
+  }
+
+  const endCall = () => {
+    clearTimeout(ringTimeout);
+    if (callTimerInterval) {
+      clearInterval(callTimerInterval);
+      callTimerInterval = null;
+    }
+    thread.messages.push({
+      id: `m_call_${Date.now()}`,
+      sender: session.name || "Me",
+      text: `${isVideo ? "📹 Video call" : "📞 Audio call"} (${durEl ? durEl.textContent : "00:00"})`,
+      me: true,
+      time: formatDateTimeLabel(new Date().toISOString())
+    });
+    saveState();
+    modal.classList.add("hidden");
+    render();
+  };
+
+  document.getElementById("endCallBtn").onclick = endCall;
+}
+
 function renderChat() {
   if (!state.activeChatThreadId) {
     return `
       <div class="card" style="padding:8px 12px">
         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
           <strong style="font-size:16px">Chats</strong>
-          <span class="muted">Messenger</span>
+          <span class="muted">Messenger · Audio & Video Call</span>
         </div>
         ${state.chatThreads
           .map((t) => {
@@ -1863,12 +1970,18 @@ function renderChat() {
   const thread = state.chatThreads.find((t) => t.id === state.activeChatThreadId) || state.chatThreads[0];
   return `
     <div class="card" style="padding:0;overflow:hidden">
-      <div style="display:flex;align-items:center;gap:10px;padding:10px 12px;border-bottom:1px solid #e5e7eb">
-        <button type="button" id="backToChatListBtn" class="btn btn-outline" style="padding:4px 10px">←</button>
-        <img class="avatar-img" src="${escapeHtml(resolveMediaUrl(thread.avatar))}" alt="${escapeHtml(thread.name)}" style="width:34px;height:34px" />
-        <div>
-          <strong>${escapeHtml(thread.name)}</strong>
-          <div class="muted" style="font-size:11px">${thread.online ? "Active now" : "Offline"}</div>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;border-bottom:1px solid #e5e7eb">
+        <div style="display:flex;align-items:center;gap:10px;min-width:0">
+          <button type="button" id="backToChatListBtn" class="btn btn-outline" style="padding:4px 10px">←</button>
+          <img class="avatar-img" src="${escapeHtml(resolveMediaUrl(thread.avatar))}" alt="${escapeHtml(thread.name)}" style="width:34px;height:34px" />
+          <div style="min-width:0">
+            <strong style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block">${escapeHtml(thread.name)}</strong>
+            <div class="muted" style="font-size:11px">${thread.online ? "Active now" : "Offline"}</div>
+          </div>
+        </div>
+        <div style="display:flex;gap:6px;flex-shrink:0">
+          <button type="button" id="audioCallBtn" class="btn btn-outline" style="padding:6px 10px" title="Audio Call">📞</button>
+          <button type="button" id="videoCallBtn" class="btn btn-accent" style="padding:6px 10px" title="Video Call">📹</button>
         </div>
       </div>
       <div style="padding:12px;min-height:240px;max-height:55vh;overflow-y:auto;display:flex;flex-direction:column;gap:8px">
@@ -1894,14 +2007,21 @@ function renderChat() {
 }
 
 function renderNotificationsPage() {
+  pruneExpiredNotifications(false);
   const disputeOrders = state.escrowOrders.filter((o) => o.status === "Dispute Review");
   const list = state.notifications || [];
 
   return `
     <div class="card">
-      <div style="display:flex;justify-content:space-between;align-items:center">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
         <h3 style="margin:0">🔔 Notifications</h3>
-        <button type="button" id="markAllReadBtn" class="mini-react-btn">အားလုံးဖတ်ပြီးမှတ်မည်</button>
+        <div style="display:flex;gap:6px">
+          <button type="button" id="markAllReadBtn" class="mini-react-btn">အားလုံးဖတ်ပြီးမှတ်မည်</button>
+          <button type="button" id="clearNonFinanceNotifBtn" class="mini-react-btn">ပုံမှန် Noti ရှင်းမည်</button>
+        </div>
+      </div>
+      <div class="muted" style="margin-top:6px;font-size:12px">
+        ပုံမှန် Notification များကို မဖျက်ဘဲထားလျှင် <strong>၁ လ (၃၀ ရက်) ကြာလျှင် အလိုလိုပျက်မည်</strong>။ <strong>ငွေစာရင်း Notification များ</strong>မှာမူ အမြဲရှိနေပြီး ကိုယ်တိုင်ဖျက်မှသာ ပျက်မည်။
       </div>
     </div>
     ${
@@ -1913,14 +2033,85 @@ function renderNotificationsPage() {
       list
         .map(
           (n) => `
-        <button type="button" class="card" data-open-notif="${escapeHtml(n.id)}" style="width:100%;text-align:left;cursor:pointer;border-left:${n.unread ? "4px solid #1877f2" : "1px solid #e5e7eb"}">
-          <div style="font-size:14px;font-weight:${n.unread ? "600" : "400"}">${escapeHtml(n.text)}</div>
-          <div class="muted" style="margin-top:4px">🕒 ${escapeHtml(n.time)} · နှိပ်၍ သက်ဆိုင်ရာ စာမျက်နှာသို့ သွားမည် →</div>
-        </button>
+        <div class="card" style="border-left:${n.isFinance ? "4px solid #16a34a" : n.unread ? "4px solid #1877f2" : "1px solid #e5e7eb"}">
+          <div class="card-row" style="align-items:flex-start;gap:8px">
+            <button type="button" data-open-notif="${escapeHtml(n.id)}" style="flex:1;background:none;border:none;padding:0;text-align:left;cursor:pointer;color:inherit">
+              <div style="font-size:14px;font-weight:${n.unread ? "600" : "400"}">
+                ${n.isFinance ? `<span class="status-badge done" style="margin-right:6px">💰 ငွေစာရင်း</span>` : ""}
+                ${escapeHtml(n.text)}
+              </div>
+              <div class="muted" style="margin-top:4px">🕒 ${escapeHtml(n.time)} · နှိပ်၍ သက်ဆိုင်ရာ စာမျက်နှာသို့ သွားမည် →</div>
+            </button>
+            <button type="button" class="mini-react-btn" data-delete-notif="${escapeHtml(n.id)}" title="ဖျက်မည်">🗑️</button>
+          </div>
+        </div>
       `
         )
         .join("") || `<div class="card muted">Notification မရှိသေးပါ။</div>`
     }
+  `;
+}
+
+function renderBankPage() {
+  const now = Date.now();
+  const lastTopup = Number(state.lastDemoTopupAt || 0);
+  const remCooldownMs = Math.max(0, lastTopup + DEMO_TOPUP_COOLDOWN_MS - now);
+  const canDemoTopup = remCooldownMs === 0;
+  const appFee = Number(state.bmkPlatformFeeMMK || 0);
+  const deliveryFee = Number(state.deliveryFeeCollectedMMK || 0);
+
+  return `
+    <div class="card" style="border-left:4px solid #d97706">
+      <div style="font-size:13px;line-height:1.6;font-weight:600;color:#b45309">
+        ⚠️ ငွေသားအစစ်ဖြင့် တရားဝင်သုံးစွဲနိုင်ရန် လျှောက်ထားဆဲဖြစ်သည်။ ယခုငွေများမှာ App အတွင်းသာ သုံးနိုင်သည်၊ ငွေသားအစစ်မဟုတ်ပါ။
+      </div>
+    </div>
+
+    <div class="card">
+      <h3 style="margin:0 0 10px">🏦 ဘဏ်စာမျက်နှာ (BMK Bank)</h3>
+      <div class="checkout-summary">
+        <div class="checkout-row"><span class="muted">လက်ကျန်ငွေ (Available)</span><strong>${formatMMK(state.availableMMK)}</strong></div>
+        <div class="checkout-row"><span class="muted">ရောင်းရငွေ (Seller Earnings)</span><strong>${formatMMK(state.sellerWalletMMK)}</strong></div>
+        <div class="checkout-row"><span class="muted">App ဝန်ဆောင်ခ (0.1% Fee)</span><strong>${formatMMK(appFee)}</strong></div>
+        <div class="checkout-row"><span class="muted">Delivery ဝန်ဆောင်ခ</span><strong>${formatMMK(deliveryFee)}</strong></div>
+      </div>
+      <div class="muted" style="margin-top:8px;font-size:12px">
+        Reserved Bid: ${formatMMK(state.reservedMMK)} · Escrow Held: ${formatMMK(state.escrowMMK)}
+      </div>
+    </div>
+
+    <div class="card">
+      <strong>📥 ငွေသွင်းရန် (Deposit)</strong>
+      <div class="muted" style="margin-top:4px;font-size:12px">
+        ယခု ငွေသားအစစ် အသုံးမပြုနိုင်သေးမီ <strong>၁ ရက်ကို ၅၀,၀၀၀ MMK (၁ ကြိမ်)</strong> သာ သွင်းနိုင်ပြီး ပြီးပါက <strong>၂၄ နာရီ</strong> ပြန်စောင့်ရမည်။
+      </div>
+      <div style="margin-top:10px">
+        <button type="button" id="demoTopup50kBtn" class="btn btn-primary" style="width:100%" ${canDemoTopup ? "" : "disabled"}>
+          ${canDemoTopup ? "➕ Demo ငွေသွင်းရန် (၅၀,၀၀၀ MMK · ၁ ရက် ၁ ကြိမ်)" : `⏳ ၂၄ နာရီ စောင့်ရန် (${formatCountdown(lastTopup + DEMO_TOPUP_COOLDOWN_MS)})`}
+        </button>
+      </div>
+
+      <div style="margin-top:14px;padding-top:12px;border-top:1px dashed #d1d5db;opacity:0.65">
+        <div class="muted" style="margin-bottom:8px;font-size:12px">🔒 KPay ဖြင့် ငွေသွင်းရန် (လက်ရှိတွင် သုံးမရနိုင်သေးပါ)</div>
+        <input id="depositKpayPhone" class="input" placeholder="KPay ဘဏ်နံပါတ် / ဖုန်းနံပါတ်" ${REAL_CASH_ENABLED ? "" : "disabled"} />
+        <input id="depositKpayPass" type="password" class="input" placeholder="KPay Password" ${REAL_CASH_ENABLED ? "" : "disabled"} />
+        <input id="depositAmount" type="number" class="input" placeholder="ငွေသွင်းပမာဏ (MMK)" ${REAL_CASH_ENABLED ? "" : "disabled"} />
+        <input id="depositBmkPass" type="password" class="input" placeholder="BMK App အကောင့် Password" ${REAL_CASH_ENABLED ? "" : "disabled"} />
+        <button type="button" id="realDepositBtn" class="btn btn-outline" style="width:100%" disabled>KPay ဖြင့် ငွေသွင်းမည် (မရနိုင်သေးပါ)</button>
+      </div>
+    </div>
+
+    <div class="card" style="opacity:0.65">
+      <strong>📤 ငွေထုတ်ရန် (Withdraw)</strong>
+      <div class="muted" style="margin-top:4px;margin-bottom:10px;font-size:12px">
+        🔒 လက်ရှိတွင် ငွေထုတ်ယူမှုကို သုံးမရနိုင်သေးပါ။
+      </div>
+      <input id="withdrawKpayPhone" class="input" placeholder="KPay အကောင့်နံပါတ်" ${REAL_CASH_ENABLED ? "" : "disabled"} />
+      <input id="withdrawKpayPass" type="password" class="input" placeholder="KPay Password" ${REAL_CASH_ENABLED ? "" : "disabled"} />
+      <input id="withdrawAmount" type="number" class="input" placeholder="ထုတ်မည့် ပမာဏ (MMK)" ${REAL_CASH_ENABLED ? "" : "disabled"} />
+      <input id="withdrawBmkPass" type="password" class="input" placeholder="BMK App အကောင့် Password" ${REAL_CASH_ENABLED ? "" : "disabled"} />
+      <button type="button" id="realWithdrawBtn" class="btn btn-outline" style="width:100%" disabled>ငွေထုတ်မည် (လက်ရှိ သုံးမရနိုင်သေးပါ)</button>
+    </div>
   `;
 }
 
@@ -2005,7 +2196,7 @@ function renderAccount() {
       </div>
 
       <div style="padding:0 16px 16px;position:relative;z-index:2">
-        <div style="display:flex;align-items:flex-end;gap:12px;margin-top:-42px;position:relative;z-index:4">
+        <div style="display:flex;align-items:center;gap:12px;margin-top:-42px;position:relative;z-index:4">
           <div
             id="avatarPhotoTrigger"
             role="button"
@@ -2016,14 +2207,19 @@ function renderAccount() {
             <img src="${escapeHtml(avatarUrl)}" alt="Profile" style="width:100%;height:100%;object-fit:cover;display:block" />
             <span style="position:absolute;right:2px;bottom:2px;background:rgba(0,0,0,0.72);color:#fff;font-size:10px;padding:2px 5px;border-radius:999px">📷</span>
           </div>
-          <div style="padding-bottom:6px;position:relative;z-index:4">
+          <div style="padding-top:42px;position:relative;z-index:4">
             <h3 style="margin:0">${escapeHtml(me)}</h3>
-            <div class="muted">${escapeHtml(session.contact || "Guest mode")}</div>
           </div>
         </div>
 
-        <p style="font-size:13px;margin:10px 0 8px">${escapeHtml(pm.bio || "")}</p>
-        <div class="muted" style="font-size:12px;line-height:1.6">
+        <div style="margin-top:12px">
+          <textarea id="inlineBioInput" class="input" rows="2" style="margin-bottom:6px" placeholder="Bio ကို ကိုယ်တိုင်စိတ်ကြိုက် ရေးသားပါ...">${escapeHtml(pm.bio || "")}</textarea>
+          <div style="display:flex;justify-content:flex-end">
+            <button type="button" id="saveInlineBioBtn" class="btn btn-outline" style="padding:6px 12px">💾 Bio သိမ်းမည်</button>
+          </div>
+        </div>
+
+        <div class="muted" style="font-size:12px;line-height:1.6;margin-top:6px">
           ${pm.work ? `💼 ${escapeHtml(pm.work)}<br>` : ""}
           ${pm.education ? `🎓 ${escapeHtml(pm.education)}<br>` : ""}
           ${pm.livesIn ? `🏠 Lives in ${escapeHtml(pm.livesIn)}<br>` : ""}
@@ -2043,12 +2239,13 @@ function renderAccount() {
         </div>
 
         <div class="price" style="margin-top:8px">Seller Earnings: ${formatMMK(state.sellerWalletMMK)}</div>
-        <div class="muted">Available Balance: ${formatMMK(state.availableMMK)} · BMK Fees & Delivery: ${formatMMK(state.bmkPlatformFeeMMK)}</div>
+        <div class="muted">Available Balance: ${formatMMK(state.availableMMK)} · BMK Fees & Delivery: ${formatMMK((state.bmkPlatformFeeMMK || 0) + (state.deliveryFeeCollectedMMK || 0))}</div>
         <div class="muted" style="margin-top:8px">📍 Buyer Delivery Address: ${escapeHtml(hasSavedDeliveryAddress(savedAddr) ? formatAddressLine(savedAddr) : "မထည့်ရသေးပါ")}</div>
         <div class="muted" style="margin-top:4px">📦 Seller Pickup Address: ${escapeHtml(hasSavedDeliveryAddress(sellerAddr) ? formatAddressLine(sellerAddr) : "မထည့်ရသေးပါ")}</div>
         <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">
           <button type="button" id="accountCreatePostBtn" class="btn btn-primary">+ Post တင်ရန်</button>
-          <button type="button" id="editFbProfileBtn" class="btn btn-accent">✏️ Edit Profile</button>
+          <button type="button" id="openBankPageBtn" class="btn btn-accent">🏦 ဘဏ်စာမျက်နှာ</button>
+          <button type="button" id="editFbProfileBtn" class="btn btn-outline">✏️ Edit Profile</button>
           <button type="button" id="openSettingsPageBtn" class="btn btn-outline">⚙️ Settings</button>
           <button type="button" id="editAccountAddressBtn" class="btn btn-outline">Edit Buyer Address</button>
           <button type="button" id="editSellerPickupAddressBtn" class="btn btn-outline">Edit Seller Pickup</button>
@@ -2076,7 +2273,7 @@ function renderAccount() {
             <div class="checkout-row"><span class="muted">Reserved Bid</span><strong>${formatMMK(state.reservedMMK)}</strong></div>
             <div class="checkout-row"><span class="muted">Escrow Held</span><strong>${formatMMK(state.escrowMMK)}</strong></div>
             <div class="checkout-row"><span class="muted">Seller Earnings</span><strong>${formatMMK(state.sellerWalletMMK)}</strong></div>
-            <div class="checkout-total"><span>BMK Fees & Delivery</span><span>${formatMMK(state.bmkPlatformFeeMMK)}</span></div>
+            <div class="checkout-total"><span>BMK Fees & Delivery</span><span>${formatMMK((state.bmkPlatformFeeMMK || 0) + (state.deliveryFeeCollectedMMK || 0))}</span></div>
           </div>
         `
         : accountSubTab === "friends"
@@ -2117,6 +2314,7 @@ function renderAccount() {
 }
 
 function render() {
+  pruneExpiredNotifications(false);
   applyExpiredStorageFees(false);
   processSellerHandoverTimeouts(false);
   processAutoReleases(false);
@@ -2131,6 +2329,7 @@ function render() {
     auction: renderAuction,
     chat: renderChat,
     notifications: renderNotificationsPage,
+    bank: renderBankPage,
     settings: renderSettingsPage,
     account: renderAccount
   };
@@ -2762,14 +2961,16 @@ function openBuyConfirmModal(postId) {
     }
 
     pushNotification(
-      `⏳ "${titleText}" ကို ဝယ်ပြီးပါပြီ။ ရောင်းသူက ၂၄ နာရီအတွင်း Delivery မအပ်ရင် ငွေပြန်အမ်းပေးပါမည်။`,
-      "delivery",
-      orderId
+      `⏳ "${titleText}" ကို ဝယ်ပြီးပါပြီ (${formatMMK(post.price)} Escrow)။ ရောင်းသူက ၂၄ နာရီအတွင်း Delivery မအပ်ရင် ငွေပြန်အမ်းပေးပါမည်။`,
+      "bank",
+      orderId,
+      true
     );
     pushNotification(
       `📦 "${titleText}" ရောင်းထွက်သွားပါပြီ။ Warehouse ရှိ Soldout folder ထဲတွင် Delivery အပ်နိုင်ပါပြီ။`,
       "warehouse",
-      orderId
+      orderId,
+      false
     );
 
     if (activePostThreadId === post.id) activePostThreadId = null;
@@ -2901,7 +3102,8 @@ function openSellerHandoverModal(orderId, defaultPickup = false) {
       pushNotification(
         `🚚 Delivery Pickup Instruction: "${ord.title}" ကို ${formatAddressLine(pickupAddr)} မှ လာယူရန် ညွှန်ကြားပြီးပါပြီ။`,
         "delivery",
-        ord.id
+        ord.id,
+        false
       );
       saveState();
 
@@ -3229,6 +3431,28 @@ function bindScreenEvents() {
   const avatarTrigger = document.getElementById("avatarPhotoTrigger");
   if (avatarTrigger) avatarTrigger.onclick = () => openMediaActionModal("avatar");
 
+  const saveBioBtn = document.getElementById("saveInlineBioBtn");
+  if (saveBioBtn) {
+    saveBioBtn.onclick = () => {
+      const me = session.name || "Demo Member";
+      const bioVal = (document.getElementById("inlineBioInput")?.value || "").trim();
+      state.profileMeta = { ...(state.profileMeta || emptyProfileMeta()), bio: bioVal };
+      state.sellers[me] = { ...(state.sellers[me] || getSellerInfo(me)), bio: bioVal };
+      saveState();
+      alert("Bio သိမ်းပြီးပါပြီ။");
+      render();
+    };
+  }
+
+  const openBankBtn = document.getElementById("openBankPageBtn");
+  if (openBankBtn) {
+    openBankBtn.onclick = () => {
+      state.tab = "bank";
+      saveState();
+      render();
+    };
+  }
+
   document.querySelectorAll("[data-open-privacy]").forEach((btn) => {
     btn.onclick = () => openPrivacyModal(btn.dataset.openPrivacy);
   });
@@ -3555,7 +3779,8 @@ function bindScreenEvents() {
       pushNotification(
         `📦 "${ord.title}" ကို Delivery က ပို့ပြီးကြောင်း တင်ပြပါပြီ။ ၁ နာရီအတွင်း လက်ခံအတည်မပြုရင် ရောင်းသူထံ အလိုလျောက်ငွေလွှဲပါမည်။`,
         "delivery",
-        ord.id
+        ord.id,
+        false
       );
       saveState();
       render();
@@ -3594,6 +3819,12 @@ function bindScreenEvents() {
       state.availableMMK += ord.price;
       ord.status = "Refunded";
       ord.officialNote = "BMK Official Office က စစ်ဆေးပြီး ဝယ်သူထံ ငွေပြန်အမ်းလိုက်ပါပြီ။";
+      pushNotification(
+        `💸 Escrow Refunded: "${ord.title}" အတွက် ${formatMMK(ord.price)} ကို ပြန်အမ်းပြီးပါပြီ။`,
+        "bank",
+        ord.id,
+        true
+      );
       saveState();
       render();
     };
@@ -3662,6 +3893,16 @@ function bindScreenEvents() {
       render();
     };
   }
+  const activeThread = state.chatThreads.find((t) => t.id === state.activeChatThreadId);
+  const audioCallBtn = document.getElementById("audioCallBtn");
+  if (audioCallBtn && activeThread) {
+    audioCallBtn.onclick = () => openCallModal(activeThread, "audio");
+  }
+  const videoCallBtn = document.getElementById("videoCallBtn");
+  if (videoCallBtn && activeThread) {
+    videoCallBtn.onclick = () => openCallModal(activeThread, "video");
+  }
+
   const sendChatBtn = document.getElementById("sendChatBtn");
   if (sendChatBtn) {
     sendChatBtn.onclick = () => {
@@ -3693,10 +3934,48 @@ function bindScreenEvents() {
       render();
     };
   });
+  document.querySelectorAll("[data-delete-notif]").forEach((btn) => {
+    btn.onclick = () => {
+      const id = btn.dataset.deleteNotif;
+      state.notifications = (state.notifications || []).filter((x) => x.id !== id);
+      saveState();
+      render();
+    };
+  });
+  const clearNonFinanceBtn = document.getElementById("clearNonFinanceNotifBtn");
+  if (clearNonFinanceBtn) {
+    clearNonFinanceBtn.onclick = () => {
+      state.notifications = (state.notifications || []).filter((x) => Boolean(x.isFinance));
+      saveState();
+      render();
+    };
+  }
   const markAllBtn = document.getElementById("markAllReadBtn");
   if (markAllBtn) {
     markAllBtn.onclick = () => {
       state.notifications.forEach((n) => (n.unread = false));
+      saveState();
+      render();
+    };
+  }
+
+  const demoTopupBtn = document.getElementById("demoTopup50kBtn");
+  if (demoTopupBtn) {
+    demoTopupBtn.onclick = () => {
+      const now = Date.now();
+      const lastTopup = Number(state.lastDemoTopupAt || 0);
+      if (lastTopup && now < lastTopup + DEMO_TOPUP_COOLDOWN_MS) {
+        alert("၁ ရက်အတွက် ၅၀,၀၀၀ MMK ထည့်ပြီးပါပြီ။ ၂၄ နာရီပြန်စောင့်ပါ။");
+        return;
+      }
+      state.availableMMK = (state.availableMMK || 0) + DEMO_TOPUP_LIMIT_MMK;
+      state.lastDemoTopupAt = now;
+      pushNotification(
+        `🏦 Demo ငွေသွင်းခြင်း: ${formatMMK(DEMO_TOPUP_LIMIT_MMK)} ထည့်ပြီးပါပြီ (၂၄ နာရီအတွင်း ထပ်သွင်းမရပါ)။`,
+        "bank",
+        "",
+        true
+      );
       saveState();
       render();
     };
@@ -3757,7 +4036,7 @@ function bindScreenEvents() {
       const code = String(Math.floor(100000 + Math.random() * 900000));
       state.pendingOtpCode = code;
       state.pendingOtpExpiresAt = Date.now() + 5 * 60 * 1000;
-      pushNotification(`🔐 OTP Code: ${code} (5 minutes valid) — Password ပြောင်းရန် အသုံးပြုပါ။`, "settings");
+      pushNotification(`🔐 OTP Code: ${code} (5 minutes valid) — Password ပြောင်းရန် အသုံးပြုပါ။`, "settings", "", false);
       saveState();
       render();
     };
@@ -3831,6 +4110,10 @@ document.addEventListener("click", (e) => {
 const closeModalBtn = document.getElementById("closeModalBtn");
 if (closeModalBtn) {
   closeModalBtn.onclick = () => {
+    if (callTimerInterval) {
+      clearInterval(callTimerInterval);
+      callTimerInterval = null;
+    }
     const modal = document.getElementById("utilityModal");
     modal.querySelector(".modal-card").classList.remove("lightbox-card");
     modal.classList.add("hidden");
@@ -3856,6 +4139,7 @@ window.addEventListener(
 );
 
 function syncLiveTimers() {
+  pruneExpiredNotifications(false);
   applyExpiredStorageFees(false);
   processSellerHandoverTimeouts(false);
   processAutoReleases(false);
