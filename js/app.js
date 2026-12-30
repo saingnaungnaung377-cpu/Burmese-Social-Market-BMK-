@@ -443,7 +443,6 @@ function releaseEscrowToSeller(ord, noteText) {
 
   state.escrowMMK = Math.max(0, state.escrowMMK - ord.price);
   state.sellerWalletMMK = (state.sellerWalletMMK || 0) + netToSeller;
-  // BMK 0.1% fee နှင့် Delivery ဝန်ဆောင်ခတိုင်းကို BMK app ဆီ တိုက်ရိုက်ထည့်မည်
   state.bmkPlatformFeeMMK = (state.bmkPlatformFeeMMK || 0) + sellerFee + pickupFee;
 
   ord.sellerFeeMMK = sellerFee;
@@ -484,7 +483,6 @@ function settleAuctionLot(lot, isFeatured = false) {
   const nowIso = new Date(nowMs).toISOString();
   const title = lot.title || lot.item || "Auction Item";
 
-  // Bid တင်သူ လုံးဝမရှိရင် အချိန်ပြည့်တာနဲ့ လေလံတင်သူရဲ့ Warehouse ထဲ အလိုလျောက်ပြန်ထည့်ပြီး noti ပြမည်
   if (!winner || !lot.bids.length) {
     lot.status = "Ended (No Bids)";
     lot.settledAt = nowIso;
@@ -561,7 +559,6 @@ function settleAuctionLot(lot, isFeatured = false) {
     createdAt: nowIso
   });
 
-  // ရောင်းသူရဲ့ Warehouse ထဲ Soldout (Delivery အပ်ဖို့ခလုတ်ပဲပါ) အနေနဲ့ ထည့်မည်
   if (lot.seller === me) {
     state.warehouse.unshift(
       normalizeWarehouseItem(
@@ -583,7 +580,6 @@ function settleAuctionLot(lot, isFeatured = false) {
     );
   }
 
-  // အနိုင်ရသူရဲ့ Warehouse ထဲ ထည့်မည်
   if (winner === me) {
     const itemsToAdd =
       lot.mode === "box" && Array.isArray(lot.secretItems) && lot.secretItems.length
@@ -648,7 +644,6 @@ function settleAuctionLot(lot, isFeatured = false) {
       : "Lost (ရှုံးနိမ့်)";
   recordAuctionHistory(lot, outcome, winner, finalAmount);
 
-  // ရောင်းသူနဲ့ အနိုင်ရသူ ၂ ဦးလုံးထံ Noti ပြမည်
   pushNotification(
     `🏆 လေလံအနိုင်ရရှိခြင်း: "${title}" ကို ${winner} က ${formatMMK(finalAmount)} ဖြင့် အနိုင်ရရှိပါသည်။`,
     "auction",
@@ -766,7 +761,6 @@ function processSellerHandoverTimeouts(shouldRender = false) {
       state.escrowMMK = Math.max(0, state.escrowMMK - ord.price);
       state.availableMMK += ord.price;
 
-      // ဝယ်သူရဲ့ Warehouse ထဲက ပစ္စည်းကို ဖျက်ပြီး ရောင်းသူအကောင့် Warehouse ထဲ ပြန်ထည့်မည်
       state.warehouse = state.warehouse.filter((w) => w.orderId !== ord.id);
       state.warehouse.unshift(
         normalizeWarehouseItem(
@@ -1320,7 +1314,7 @@ function renderWarehouse() {
     <div class="card box-draft-banner" style="border-left:4px solid #d97706">
       <strong>📢 Warehouse အသိပေးစာ (0.1% ထိန်းသိမ်းခ & Delivery ဝန်ဆောင်ခ)</strong>
       <div class="muted" style="margin-top:4px;line-height:1.5">
-        ဝယ်သူအနေဖြင့် နောက်မှ <strong>BMK ရုံးမှ ထုတ်ယူပါက</strong> ပစ္စည်းထိန်းသိမ်းခ <strong>0.1%</strong> ကို App သို့ ပေးဆောင်ရမည်ဖြစ်ပြီး <strong>Delivery ဝန်ဆောင်ခတိုင်းကို BMK App သို့ တိုက်ရိုက်ပေးသွင်းရမည်</strong>။
+        ဝယ်လို့ရလာတာ / လေလံအောင်လာတဲ့ ပစ္စည်းကို <strong>၁ နာရီအတွင်း မထုတ်ရင် BMK ရုံးက ပြန်ထုတ်ရပြီး ထိန်းသိမ်းခ 0.1%</strong> ပေးရပါမည်။ <strong>Delivery ဝန်ဆောင်ခတိုင်းကို BMK App သို့ တိုက်ရိုက်ပေးသွင်းရမည်</strong>။
       </div>
     </div>
   `;
@@ -1367,13 +1361,21 @@ function renderWarehouse() {
           .map((item) => {
             const isStock = item.folder === "Stock";
             const isSoldout = item.folder === "Soldout";
+            const isBoughtOrWon = !isStock && !isSoldout;
             const inBox = state.boxDraftIds.includes(item.id);
             const lock = item.lockedAction || (inBox ? "box" : null);
             const isLockedByOther = (actionName) => lock !== null && lock !== actionName;
+            const within1Hour =
+              Date.now() < new Date(item.withdrawDeadline).getTime() && !lock;
+            const withdrawLabel =
+              item.status === "Stored at BMK Office"
+                ? "1. BMK ရုံးမှ ပြန်ထုတ်မယ် (0.1% Fee)"
+                : within1Hour
+                  ? `1. ထုတ်ယူမယ် (${formatCountdown(item.withdrawDeadline)})`
+                  : "1. BMK ရုံးမှ ပြန်ထုတ်မယ် (0.1% Fee)";
 
             let actionsHtml = "";
             if (isStock) {
-              // မရောင်းရသေး၊ လေလံမတင်ရသေးတဲ့ပစ္စည်းတွေမှာ Delivery ခလုပ်မပါရ
               actionsHtml = `
                 <div class="warehouse-action-grid" style="margin-top:8px">
                   <button type="button" class="wh-act-btn accent ${lock === "resell" ? "selected-lock" : ""}" data-wh-resell="${escapeHtml(item.id)}">ပြန်ရောင်းမည်</button>
@@ -1382,7 +1384,6 @@ function renderWarehouse() {
                 <div class="muted" style="margin-top:6px">🛒 အခြားသူ ဝယ်ယူခြင်း မရှိသေးပါ (Soldout ဖြစ်မှ Delivery ခလုတ် ပေါ်လာပါမည်)</div>
               `;
             } else if (isSoldout) {
-              // ရောင်းထွက်သွားတဲ့ပစ္စည်းဖြစ်ရင် ရောင်းသူ Warehouse ထဲမှာ Delivery တင်ဖို့ခလုတ်ပဲ ပေါ်ရမည်၊ တခြားဘာမှနှိပ်မရ
               actionsHtml = `
                 <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
                   <button type="button" class="btn btn-outline" data-seller-handover="${escapeHtml(item.orderId)}">📤 Delivery အပ်မည်</button>
@@ -1392,9 +1393,10 @@ function renderWarehouse() {
             } else {
               actionsHtml = `
                 <div class="warehouse-action-grid">
-                  <button type="button" class="wh-act-btn accent ${lock === "resell" ? "selected-lock" : ""} ${isLockedByOther("resell") ? "locked" : ""}" data-wh-resell="${escapeHtml(item.id)}" ${isLockedByOther("resell") ? "disabled" : ""}>ပြန်ရောင်းမည်</button>
-                  <button type="button" class="wh-act-btn primary ${lock === "auction" ? "selected-lock" : ""} ${isLockedByOther("auction") ? "locked" : ""}" data-wh-auction="${escapeHtml(item.id)}" ${isLockedByOther("auction") ? "disabled" : ""}>လေလံတင်မယ်</button>
-                  <button type="button" class="wh-act-btn box ${lock === "box" ? "selected-lock" : ""} ${isLockedByOther("box") ? "locked" : ""}" data-wh-box-add="${escapeHtml(item.id)}" ${isLockedByOther("box") ? "disabled" : ""}>${inBox ? "Box ထဲမှာ ✓" : "Box ပုံစံနဲ့လေလံတင်မယ်"}</button>
+                  <button type="button" class="wh-act-btn ${lock === "withdraw" ? "selected-lock" : ""} ${isLockedByOther("withdraw") ? "locked" : ""}" data-wh-withdraw="${escapeHtml(item.id)}" ${isLockedByOther("withdraw") ? "disabled" : ""}>${escapeHtml(withdrawLabel)}</button>
+                  <button type="button" class="wh-act-btn accent ${lock === "resell" ? "selected-lock" : ""} ${isLockedByOther("resell") ? "locked" : ""}" data-wh-resell="${escapeHtml(item.id)}" ${isLockedByOther("resell") ? "disabled" : ""}>2. ပြန်ရောင်းမည်</button>
+                  <button type="button" class="wh-act-btn primary ${lock === "auction" ? "selected-lock" : ""} ${isLockedByOther("auction") ? "locked" : ""}" data-wh-auction="${escapeHtml(item.id)}" ${isLockedByOther("auction") ? "disabled" : ""}>3. လေလံတင်မယ်</button>
+                  <button type="button" class="wh-act-btn box ${lock === "box" ? "selected-lock" : ""} ${isLockedByOther("box") ? "locked" : ""}" data-wh-box-add="${escapeHtml(item.id)}" ${isLockedByOther("box") ? "disabled" : ""}>${inBox ? "4. Box ထဲမှာ ✓" : "4. Box ပုံစံနဲ့လေလံတင်မယ်"}</button>
                 </div>
                 <div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">
                   <button type="button" class="mini-react-btn" data-wh-folder-edit="${escapeHtml(item.id)}">📁 Folder သတ်မှတ်/ပြောင်း</button>
@@ -1409,6 +1411,7 @@ function renderWarehouse() {
                 <strong>${escapeHtml(item.title)}</strong>
                 <div class="price">${isStock ? "ရောင်းဈေး" : "ဝယ်ရင်း"}: ${formatMMK(item.price)}</div>
                 <div class="muted" style="font-size:11px;margin-top:2px">🕒 ${escapeHtml(formatDateTimeLabel(item.purchasedAt))}</div>
+                ${isBoughtOrWon ? `<div class="muted" style="font-size:11px;margin-top:2px">⏳ 1h Withdraw Deadline: ${escapeHtml(formatDateTimeLabel(item.withdrawDeadline))}</div>` : ""}
                 <div class="muted" style="font-size:12px;margin-top:4px;color:#d97706">📢 Delivery ဝန်ဆောင်ခတိုင်းကို BMK App သို့ တိုက်ရိုက်ပေးသွင်းရမည်။</div>
                 <div class="warehouse-item-meta">
                   <span class="status-badge ${isSoldout ? "courier" : isStock ? "" : item.status === "Delivery Unavailable" ? "dispute" : ""}">${escapeHtml(item.status)}</span>
@@ -1457,7 +1460,7 @@ function renderDeliveryPage() {
     <div class="card">
       <h3 style="margin:0">🚚 Delivery Services (BMK Partner Hub)</h3>
       <div class="muted" style="margin-top:4px">
-        Delivery ဝန်ဆောင်ခတိုင်းကို <strong>BMK App သို့ တိုက်ရိုက်</strong> ပေးသွင်းရမည်။ BMK ရုံးကပို့တဲ့ Delivery တိုင်းအတွက် ဝယ်သူအကောင့်မှာ <strong>ပစ္စည်းလက်ခံရရှိပြီ</strong> နှင့် <strong>Complain တက်မည်</strong> ခလုတ် ၂ ခုသာ ရှိပါမည်။
+        Delivery ဝန်ဆောင်ခတိုင်းကို <strong>BMK App သို့ တိုက်ရိုက်</strong> ပေးသွင်းရမည်။ BMK ရုံးကပို့တဲ့ Delivery တိုင်းအတွက် ဝယ်သူအကောင့်မှာ <strong>ပစ္စည်းလက်ခံရရှိပြီ</strong> နှင့် <strong>Complain တက်မည်</strong> ခလုတ် ၂ ခုသာ ရှိပါမည် (Delivery က ပို့ပြီးကြောင်း မတင်ပြရသေးရင် နှိပ်မရပါ)။
       </div>
     </div>
 
@@ -1495,7 +1498,6 @@ function renderDeliveryPage() {
                 ord.dropoffLabel ||
                 (ord.deliveryAddress ? formatAddressLine(ord.deliveryAddress) : "လိပ်စာ မထည့်ရသေးပါ");
 
-              // BMK ရုံးကပို့တဲ့ delivery တိုင်းအတွက် ဝယ်သူအကောင့်မှာ လက်ခံရရှိတာနဲ့ ကွန်ပလိမ်းခလုပ်ပဲ ရှိရမည်
               const isBuyerViewOnly = isBuyer && !isSeller;
 
               return `
@@ -1549,8 +1551,8 @@ function renderDeliveryPage() {
                           ord.status !== "Refunded" &&
                           ord.status !== "Returned (24h Timeout)"
                           ? `
-                            <button type="button" class="mini-react-btn active" data-escrow-confirm="${escapeHtml(ord.id)}" ${isDeliveredReported ? "" : "disabled"}>✓ ပစ္စည်းလက်ခံရရှိပြီ</button>
-                            <button type="button" class="mini-react-btn" data-escrow-complain="${escapeHtml(ord.id)}">⚠️ Complain တက်မည်</button>
+                            <button type="button" class="mini-react-btn active" data-escrow-confirm="${escapeHtml(ord.id)}" ${isDeliveredReported ? "" : "disabled"} style="${isDeliveredReported ? "" : "opacity:0.5;cursor:not-allowed"}">✓ ပစ္စည်းလက်ခံရရှိပြီ</button>
+                            <button type="button" class="mini-react-btn" data-escrow-complain="${escapeHtml(ord.id)}" ${isDeliveredReported ? "" : "disabled"} style="${isDeliveredReported ? "" : "opacity:0.5;cursor:not-allowed"}">⚠️ Complain တက်မည်</button>
                           `
                           : ""
                         : `
@@ -1899,8 +1901,9 @@ function renderAccount() {
         <div class="muted" style="margin-top:8px">📍 Buyer Delivery Address: ${escapeHtml(hasSavedDeliveryAddress(savedAddr) ? formatAddressLine(savedAddr) : "မထည့်ရသေးပါ")}</div>
         <div class="muted" style="margin-top:4px">📦 Seller Pickup Address: ${escapeHtml(hasSavedDeliveryAddress(sellerAddr) ? formatAddressLine(sellerAddr) : "မထည့်ရသေးပါ")}</div>
         <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">
+          <button type="button" id="accountCreatePostBtn" class="btn btn-primary">+ Post တင်ရန်</button>
           <button type="button" id="editFbProfileBtn" class="btn btn-accent">✏️ Edit Profile</button>
-          <button type="button" id="openSettingsPageBtn" class="btn btn-primary">⚙️ Account Settings</button>
+          <button type="button" id="openSettingsPageBtn" class="btn btn-outline">⚙️ Settings</button>
           <button type="button" id="editAccountAddressBtn" class="btn btn-outline">Edit Buyer Address</button>
           <button type="button" id="editSellerPickupAddressBtn" class="btn btn-outline">Edit Seller Pickup</button>
         </div>
@@ -2067,6 +2070,68 @@ function openAddressModal(kind = "buyer", onSaved = null) {
     if (typeof onSaved === "function") onSaved(nextAddr);
     else render();
   };
+}
+
+function openWithdrawWithAddressModal(itemId, forceEdit = false, pickupMode = false) {
+  const idx = state.warehouse.findIndex((x) => x.id === itemId);
+  if (idx < 0) return;
+  const item = normalizeWarehouseItem(state.warehouse[idx], idx);
+  if (item.lockedAction && item.lockedAction !== "withdraw") return;
+
+  const savedAddr = getNormalizedAddress("buyer");
+  const addrReady = hasSavedDeliveryAddress(savedAddr);
+  const within1Hour =
+    Date.now() < new Date(item.withdrawDeadline).getTime() && item.status === "In Warehouse";
+  const routeType = pickupMode
+    ? "DELIVERY_PICKUP"
+    : within1Hour
+      ? "DIRECT_TO_BUYER"
+      : "BMK_OFFICE_TO_BUYER";
+
+  const commitWithdraw = (addrToUse) => {
+    const serviceable = isDeliveryServiceable(addrToUse);
+    createAutoDeliveryOrder(item, addrToUse, routeType);
+
+    if (serviceable) {
+      state.warehouse = state.warehouse.filter((w) => w.id !== itemId);
+      state.boxDraftIds = state.boxDraftIds.filter((id) => id !== itemId);
+    } else {
+      item.serviceable = false;
+      item.status = "Delivery Unavailable";
+      item.deliveryAddress = { ...addrToUse };
+      state.warehouse[idx] = item;
+    }
+
+    saveState();
+    document.getElementById("utilityModal").classList.add("hidden");
+    state.tab = "delivery";
+    render();
+  };
+
+  if (addrReady && !forceEdit) {
+    const modal = document.getElementById("utilityModal");
+    modal.querySelector(".modal-card").classList.remove("lightbox-card");
+    document.getElementById("modalTitle").textContent = "ပစ္စည်းထုတ်ယူမည် · လိပ်စာအတည်ပြု";
+    const ok = isDeliveryServiceable(savedAddr);
+    document.getElementById("modalBody").innerHTML = `
+      <div class="checkout-summary">
+        <div class="checkout-row"><span class="muted">ပစ္စည်း</span><strong>${escapeHtml(item.title)}</strong></div>
+        <div class="checkout-row"><span class="muted">လိပ်စာ</span><strong>${escapeHtml(formatAddressLine(savedAddr))}</strong></div>
+        <div class="checkout-row"><span class="muted">Delivery Coverage</span><span>${ok ? "✅ Delivery ရောက်ပါသည်" : "❌ Delivery မရောက်ပါ"}</span></div>
+      </div>
+      <div style="display:flex;gap:8px">
+        <button type="button" id="editWithdrawAddrBtn" class="btn btn-outline" style="flex:1">✏️ Edit Address</button>
+        <button type="button" id="confirmAutoDispatchBtn" class="btn btn-accent" style="flex:1" ${ok ? "" : "disabled"}>${ok ? "Confirm" : "မရောက်ပါ"}</button>
+      </div>
+    `;
+    modal.classList.remove("hidden");
+    document.getElementById("editWithdrawAddrBtn").onclick = () =>
+      openWithdrawWithAddressModal(itemId, true, pickupMode);
+    document.getElementById("confirmAutoDispatchBtn").onclick = () => commitWithdraw(savedAddr);
+    return;
+  }
+
+  openAddressModal("buyer", (nextAddr) => commitWithdraw(nextAddr));
 }
 
 function checkVideoDuration(url) {
@@ -2632,7 +2697,6 @@ function openSingleAuctionModal(itemId) {
     }
 
     const me = session.name || "Demo Member";
-    // တင်လိုက်တာနဲ့ Warehouse ထဲကနေ ဖျက်ပြီး လေလံစာမျက်နှာမှာ ပြမည်
     state.warehouse = state.warehouse.filter((w) => w.id !== item.id);
     state.boxDraftIds = state.boxDraftIds.filter((id) => id !== item.id);
 
@@ -2870,6 +2934,9 @@ function bindScreenEvents() {
   const openCreateBtn = document.getElementById("openCreatePostBtn");
   if (openCreateBtn) openCreateBtn.onclick = openCreatePostModal;
 
+  const accCreatePostBtn = document.getElementById("accountCreatePostBtn");
+  if (accCreatePostBtn) accCreatePostBtn.onclick = openCreatePostModal;
+
   document.querySelectorAll(".clickable-photo").forEach((img) => {
     img.onclick = () => openPhotoLightbox(img.dataset.photoUrl, img.dataset.photoName);
   });
@@ -3065,6 +3132,9 @@ function bindScreenEvents() {
     };
   });
 
+  document.querySelectorAll("[data-wh-withdraw]").forEach((btn) => {
+    btn.onclick = () => openWithdrawWithAddressModal(btn.dataset.whWithdraw, false, false);
+  });
   document.querySelectorAll("[data-wh-resell]").forEach((btn) => {
     btn.onclick = () => openResellModal(btn.dataset.whResell);
   });
