@@ -42,12 +42,21 @@ if (!session) {
 const DEFAULT_AVATAR =
   "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=240&q=80";
 
+const PRIVACY_LABELS = {
+  onlyme: "🔒 Only Me",
+  public: "🌐 Public",
+  friend: "👥 Friends",
+  custom: "⚙️ Custom"
+};
+
 const REACTIONS = {
   like: { icon: "👍", labelMy: "Like", labelEn: "Like" },
   love: { icon: "❤️", labelMy: "Love", labelEn: "Love" },
   haha: { icon: "😂", labelMy: "Haha", labelEn: "Haha" },
   angry: { icon: "😡", labelMy: "Angry", labelEn: "Angry" }
 };
+
+const runtimeMediaUrls = new Map();
 
 function cloneData(obj) {
   return JSON.parse(JSON.stringify(obj));
@@ -97,6 +106,12 @@ const emptyProfileMeta = () => ({
   coverUrl: ""
 });
 
+const emptyPrivacySettings = () => ({
+  earningsAndBalance: "onlyme",
+  friendsList: "friend",
+  customFriends: []
+});
+
 const defaultState = {
   lang: "my",
   dark: false,
@@ -118,6 +133,7 @@ const defaultState = {
   userAddress: emptyAddress(),
   sellerPickupAddress: emptyAddress(),
   profileMeta: emptyProfileMeta(),
+  privacySettings: emptyPrivacySettings(),
   sellers: cloneData(baseData.sellers || {}),
   posts: cloneData(baseData.posts || []),
   soldArchive: [],
@@ -254,6 +270,13 @@ function loadState() {
     merged.userAddress = { ...emptyAddress(), ...(saved.userAddress || {}) };
     merged.sellerPickupAddress = { ...emptyAddress(), ...(saved.sellerPickupAddress || {}) };
     merged.profileMeta = { ...emptyProfileMeta(), ...(saved.profileMeta || {}) };
+    merged.privacySettings = {
+      ...emptyPrivacySettings(),
+      ...(saved.privacySettings || {}),
+      customFriends: Array.isArray(saved.privacySettings?.customFriends)
+        ? saved.privacySettings.customFriends
+        : []
+    };
     merged.warehouse = (merged.warehouse || []).map(normalizeWarehouseItem);
     merged.auctionLots = (merged.auctionLots || []).map(normalizeLot);
     merged.auctionHistory = Array.isArray(saved.auctionHistory) ? saved.auctionHistory : [];
@@ -301,7 +324,67 @@ let searchBarVisible = true;
 let accountSubTab = "posts";
 
 function saveState() {
-  localStorage.setItem(STATE_KEY, JSON.stringify(state));
+  try {
+    localStorage.setItem(STATE_KEY, JSON.stringify(state));
+  } catch {
+    const slim = {
+      ...state,
+      posts: state.posts.map((p) => ({
+        ...p,
+        mediaUrl: p.mediaUrl && p.mediaUrl.startsWith("data:") ? "" : p.mediaUrl
+      })),
+      profileMeta: {
+        ...state.profileMeta,
+        coverUrl: state.profileMeta?.coverUrl?.startsWith("data:") ? "" : state.profileMeta?.coverUrl
+      }
+    };
+    try {
+      localStorage.setItem(STATE_KEY, JSON.stringify(slim));
+    } catch {}
+  }
+}
+
+function resolveMediaUrl(url) {
+  if (!url) return "";
+  return runtimeMediaUrls.get(url) || url;
+}
+
+function isImageFile(file) {
+  if (!file) return false;
+  if (file.type && file.type.startsWith("image/")) return true;
+  return /\.(jpe?g|png|gif|webp|bmp|heic|heif)$/i.test(file.name || "");
+}
+
+function isVideoFile(file) {
+  if (!file) return false;
+  if (file.type && file.type.startsWith("video/")) return true;
+  return /\.(mp4|webm|ogg|mov|m4v)$/i.test(file.name || "");
+}
+
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}
+
+async function prepareLocalMedia(file, maxDataUrlChars = 1_400_000) {
+  const objectUrl = URL.createObjectURL(file);
+  const key = `local_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  runtimeMediaUrls.set(key, objectUrl);
+
+  if (file.size <= maxDataUrlChars * 0.7) {
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      if (dataUrl.length <= maxDataUrlChars) {
+        runtimeMediaUrls.set(key, dataUrl);
+        URL.revokeObjectURL(objectUrl);
+      }
+    } catch {}
+  }
+  return key;
 }
 
 function formatMMK(num) {
@@ -419,6 +502,22 @@ function getSellerInfo(name) {
     };
   }
   return base;
+}
+
+function formatPrivacyBadge(mode, customFriends = []) {
+  if (mode === "custom") {
+    return customFriends.length ? `⚙️ Custom (${customFriends.length})` : "⚙️ Custom";
+  }
+  return PRIVACY_LABELS[mode] || PRIVACY_LABELS.onlyme;
+}
+
+function canViewerSeeSection(viewerName, mode, customFriends = []) {
+  const me = session?.name || "Demo Member";
+  if (viewerName === me) return true;
+  if (mode === "public") return true;
+  if (mode === "friend") return (state.friendsList || []).includes(viewerName);
+  if (mode === "custom") return (customFriends || []).includes(viewerName);
+  return false;
 }
 
 function countCommentsAndReplies(post) {
@@ -979,14 +1078,15 @@ function renderPostCard(p, options = {}) {
   const audienceTag = p.audience === "friend" ? "👥 Friend Only" : "🌐 Public";
   const r = p.reactions || { like: 0, love: 0, haha: 0, angry: 0 };
   const postTime = p.createdAt ? formatDateTimeLabel(p.createdAt) : p.time;
+  const mediaSrc = resolveMediaUrl(p.mediaUrl);
 
   const mediaHtml =
     p.type === "video"
       ? `
         <video
           class="fb-media"
-          src="${escapeHtml(p.mediaUrl)}"
-          poster="${escapeHtml(p.posterUrl || "")}"
+          src="${escapeHtml(mediaSrc)}"
+          poster="${escapeHtml(resolveMediaUrl(p.posterUrl || ""))}"
           controls
           controlsList="nodownload noplaybackrate"
           disablePictureInPicture
@@ -995,12 +1095,12 @@ function renderPostCard(p, options = {}) {
           oncontextmenu="return false;"
         ></video>
       `
-      : p.mediaUrl
+      : mediaSrc
         ? `
           <img
             class="fb-media clickable-photo"
-            src="${escapeHtml(p.mediaUrl)}"
-            data-photo-url="${escapeHtml(p.mediaUrl)}"
+            src="${escapeHtml(mediaSrc)}"
+            data-photo-url="${escapeHtml(mediaSrc)}"
             data-photo-name="bmk-${escapeHtml(p.id)}.jpg"
             alt="${escapeHtml(p.category)}"
             loading="lazy"
@@ -1013,13 +1113,13 @@ function renderPostCard(p, options = {}) {
       ? `
         <div class="video-link-bar">
           <span class="muted">🎥 Video Link Only (No direct download)</span>
-          <button type="button" class="mini-react-btn" data-copy-video-link="${escapeHtml(p.mediaUrl)}">🔗 Copy Link</button>
+          <button type="button" class="mini-react-btn" data-copy-video-link="${escapeHtml(mediaSrc)}">🔗 Copy Link</button>
         </div>
       `
       : "";
 
   const authorInner = `
-    <img class="avatar-img" src="${escapeHtml(sellerInfo.avatarUrl)}" alt="${escapeHtml(p.seller)}" />
+    <img class="avatar-img" src="${escapeHtml(resolveMediaUrl(sellerInfo.avatarUrl))}" alt="${escapeHtml(p.seller)}" />
     <div>
       <strong>${escapeHtml(p.seller)}</strong>
       <div class="muted">${escapeHtml(postTime)} · ${escapeHtml(p.city)} · ${escapeHtml(audienceTag)}</div>
@@ -1158,6 +1258,9 @@ function renderSellerAccountPage(sellerName) {
   const sellerPosts = state.posts.filter((p) => p.seller === sellerName && !p.sold);
   const sellerSold = state.soldArchive.filter((s) => s.seller === sellerName);
   const isFollowed = state.followedSellers.includes(sellerName);
+  const ps = state.privacySettings || emptyPrivacySettings();
+  const canSeeEarnings = canViewerSeeSection(sellerName, ps.earningsAndBalance, ps.customFriends);
+  const canSeeFriends = canViewerSeeSection(sellerName, ps.friendsList, ps.customFriends);
 
   return `
     <div class="thread-topbar">
@@ -1166,14 +1269,15 @@ function renderSellerAccountPage(sellerName) {
     </div>
     <div class="card">
       <div class="fb-author-wrap" style="cursor:default;margin-bottom:10px">
-        <img class="avatar-img lg" src="${escapeHtml(info.avatarUrl)}" alt="${escapeHtml(sellerName)}" />
+        <img class="avatar-img lg" src="${escapeHtml(resolveMediaUrl(info.avatarUrl))}" alt="${escapeHtml(sellerName)}" />
         <div>
           <h3 style="margin:0">${escapeHtml(sellerName)}</h3>
           <div class="muted">${escapeHtml(info.city)} · ${escapeHtml(info.rating)} · Joined ${escapeHtml(info.joined)}</div>
-          <div class="muted">${sellerPosts.length} Active Posts · ${sellerSold.length} Sold</div>
+          <div class="muted">${sellerPosts.length} Active Posts · ${sellerSold.length} Sold${canSeeFriends ? ` · ${(state.friendsList || []).length} Friends` : ""}</div>
         </div>
       </div>
       <p style="font-size:13px;margin:0 0 12px">${escapeHtml(info.bio)}</p>
+      ${canSeeEarnings ? `<div class="price" style="margin-bottom:10px">Seller Earnings: ${formatMMK(state.sellerWalletMMK)}</div>` : `<div class="muted" style="margin-bottom:10px">🔒 Earnings & Balance hidden by privacy</div>`}
       <button type="button" id="followSellerBtn" class="btn ${isFollowed ? "btn-outline" : "btn-accent"}">
         ${isFollowed ? "Following ✓" : "+ Follow"}
       </button>
@@ -1257,7 +1361,7 @@ function renderHome() {
       />
     </div>
     <div class="card create-post-trigger">
-      <img class="avatar-img" src="${escapeHtml(myInfo.avatarUrl)}" alt="Me" />
+      <img class="avatar-img" src="${escapeHtml(resolveMediaUrl(myInfo.avatarUrl))}" alt="Me" />
       <button type="button" id="openCreatePostBtn" class="create-post-btn">
         ${state.lang === "my" ? "ပုံ သို့မဟုတ် ဗီဒီယို (၃ မိနစ်အောက်) တင်ရန်..." : "Post photo or video (max 3 mins)..."}
       </button>
@@ -1740,7 +1844,7 @@ function renderChat() {
             return `
               <button type="button" class="fb-author-wrap" data-open-thread="${escapeHtml(t.id)}" style="width:100%;padding:10px 6px;border-bottom:1px solid var(--border, #e5e7eb);text-align:left">
                 <div style="position:relative">
-                  <img class="avatar-img" src="${escapeHtml(t.avatar)}" alt="${escapeHtml(t.name)}" />
+                  <img class="avatar-img" src="${escapeHtml(resolveMediaUrl(t.avatar))}" alt="${escapeHtml(t.name)}" />
                   ${t.online ? `<span style="position:absolute;right:0;bottom:0;width:10px;height:10px;border-radius:50%;background:#22c55e;border:2px solid #fff"></span>` : ""}
                 </div>
                 <div style="flex:1;min-width:0">
@@ -1761,7 +1865,7 @@ function renderChat() {
     <div class="card" style="padding:0;overflow:hidden">
       <div style="display:flex;align-items:center;gap:10px;padding:10px 12px;border-bottom:1px solid #e5e7eb">
         <button type="button" id="backToChatListBtn" class="btn btn-outline" style="padding:4px 10px">←</button>
-        <img class="avatar-img" src="${escapeHtml(thread.avatar)}" alt="${escapeHtml(thread.name)}" style="width:34px;height:34px" />
+        <img class="avatar-img" src="${escapeHtml(resolveMediaUrl(thread.avatar))}" alt="${escapeHtml(thread.name)}" style="width:34px;height:34px" />
         <div>
           <strong>${escapeHtml(thread.name)}</strong>
           <div class="muted" style="font-size:11px">${thread.online ? "Active now" : "Offline"}</div>
@@ -1874,21 +1978,51 @@ function renderAccount() {
   const myFriends = state.friendsList || [];
   const myInfo = getSellerInfo(me);
   const pm = state.profileMeta || emptyProfileMeta();
+  const ps = state.privacySettings || emptyPrivacySettings();
   const savedAddr = getNormalizedAddress("buyer");
   const sellerAddr = getNormalizedAddress("seller");
 
-  const coverStyle = pm.coverUrl
-    ? `background:url('${escapeHtml(pm.coverUrl)}') center/cover no-repeat`
-    : "background:linear-gradient(135deg,#1877f2,#42b72a)";
+  const coverUrl = resolveMediaUrl(pm.coverUrl);
+  const avatarUrl = resolveMediaUrl(myInfo.avatarUrl);
+
+  const coverHtml = coverUrl
+    ? `<img src="${escapeHtml(coverUrl)}" alt="Cover" style="width:100%;height:100%;object-fit:cover;display:block" />`
+    : `<div style="width:100%;height:100%;background:linear-gradient(135deg,#1877f2,#42b72a)"></div>`;
 
   return `
-    <div class="card" style="padding:0;overflow:hidden">
-      <div style="height:125px;${coverStyle}"></div>
-      <div style="padding:0 16px 16px;margin-top:-38px">
-        <img class="avatar-img lg" src="${escapeHtml(myInfo.avatarUrl)}" alt="Profile" style="border:3px solid #fff;width:78px;height:78px" />
-        <h3 style="margin:6px 0 2px">${escapeHtml(me)}</h3>
-        <div class="muted">${escapeHtml(session.contact || "Guest mode")}</div>
-        <p style="font-size:13px;margin:8px 0">${escapeHtml(pm.bio || "")}</p>
+    <div class="card" style="padding:0;overflow:visible;position:relative">
+      <div
+        id="coverPhotoTrigger"
+        role="button"
+        tabindex="0"
+        title="Cover ပုံကို နှိပ်၍ စီမံရန်"
+        style="position:relative;z-index:1;height:132px;overflow:hidden;border-radius:12px 12px 0 0;cursor:pointer"
+      >
+        ${coverHtml}
+        <span style="position:absolute;right:10px;bottom:10px;z-index:2;background:rgba(0,0,0,0.62);color:#fff;font-size:11px;padding:4px 8px;border-radius:999px">
+          🖼️ Cover
+        </span>
+      </div>
+
+      <div style="padding:0 16px 16px;position:relative;z-index:2">
+        <div style="display:flex;align-items:flex-end;gap:12px;margin-top:-42px;position:relative;z-index:4">
+          <div
+            id="avatarPhotoTrigger"
+            role="button"
+            tabindex="0"
+            title="Profile ပုံကို နှိပ်၍ စီမံရန်"
+            style="position:relative;z-index:5;width:84px;height:84px;border-radius:50%;border:3px solid #fff;overflow:hidden;background:#e5e7eb;cursor:pointer;flex-shrink:0"
+          >
+            <img src="${escapeHtml(avatarUrl)}" alt="Profile" style="width:100%;height:100%;object-fit:cover;display:block" />
+            <span style="position:absolute;right:2px;bottom:2px;background:rgba(0,0,0,0.72);color:#fff;font-size:10px;padding:2px 5px;border-radius:999px">📷</span>
+          </div>
+          <div style="padding-bottom:6px;position:relative;z-index:4">
+            <h3 style="margin:0">${escapeHtml(me)}</h3>
+            <div class="muted">${escapeHtml(session.contact || "Guest mode")}</div>
+          </div>
+        </div>
+
+        <p style="font-size:13px;margin:10px 0 8px">${escapeHtml(pm.bio || "")}</p>
         <div class="muted" style="font-size:12px;line-height:1.6">
           ${pm.work ? `💼 ${escapeHtml(pm.work)}<br>` : ""}
           ${pm.education ? `🎓 ${escapeHtml(pm.education)}<br>` : ""}
@@ -1896,8 +2030,20 @@ function renderAccount() {
           ${pm.relationship ? `❤️ ${escapeHtml(pm.relationship)}<br>` : ""}
           ${pm.birthday ? `🎂 ${escapeHtml(pm.birthday)}` : ""}
         </div>
+
+        <div class="checkout-summary" style="margin-top:10px">
+          <div class="checkout-row">
+            <span class="muted">ဝင်ငွေ / လက်ကျန်ငွေ Privacy</span>
+            <button type="button" class="mini-react-btn" data-open-privacy="earningsAndBalance">${escapeHtml(formatPrivacyBadge(ps.earningsAndBalance, ps.customFriends))}</button>
+          </div>
+          <div class="checkout-row">
+            <span class="muted">Friend List Privacy</span>
+            <button type="button" class="mini-react-btn" data-open-privacy="friendsList">${escapeHtml(formatPrivacyBadge(ps.friendsList, ps.customFriends))}</button>
+          </div>
+        </div>
+
         <div class="price" style="margin-top:8px">Seller Earnings: ${formatMMK(state.sellerWalletMMK)}</div>
-        <div class="muted">BMK Collected Fees & Delivery: ${formatMMK(state.bmkPlatformFeeMMK)}</div>
+        <div class="muted">Available Balance: ${formatMMK(state.availableMMK)} · BMK Fees & Delivery: ${formatMMK(state.bmkPlatformFeeMMK)}</div>
         <div class="muted" style="margin-top:8px">📍 Buyer Delivery Address: ${escapeHtml(hasSavedDeliveryAddress(savedAddr) ? formatAddressLine(savedAddr) : "မထည့်ရသေးပါ")}</div>
         <div class="muted" style="margin-top:4px">📦 Seller Pickup Address: ${escapeHtml(hasSavedDeliveryAddress(sellerAddr) ? formatAddressLine(sellerAddr) : "မထည့်ရသေးပါ")}</div>
         <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">
@@ -1912,16 +2058,20 @@ function renderAccount() {
 
     <div class="chips">
       <button type="button" class="chip ${accountSubTab === "posts" ? "active" : ""}" data-acc-sub="posts">Posts (${myPosts.length})</button>
-      <button type="button" class="chip ${accountSubTab === "friends" ? "active" : ""}" data-acc-sub="friends">Friends (${myFriends.length})</button>
+      <button type="button" class="chip ${accountSubTab === "friends" ? "active" : ""}" data-acc-sub="friends">Friends (${myFriends.length}) · ${escapeHtml(formatPrivacyBadge(ps.friendsList, ps.customFriends))}</button>
       <button type="button" class="chip ${accountSubTab === "sold" ? "active" : ""}" data-acc-sub="sold">Sold (${mySold.length})</button>
       <button type="button" class="chip ${accountSubTab === "saved" ? "active" : ""}" data-acc-sub="saved">Saved (${savedPosts.length})</button>
-      <button type="button" class="chip ${accountSubTab === "wallet" ? "active" : ""}" data-acc-sub="wallet">Wallet</button>
+      <button type="button" class="chip ${accountSubTab === "wallet" ? "active" : ""}" data-acc-sub="wallet">Wallet · ${escapeHtml(formatPrivacyBadge(ps.earningsAndBalance, ps.customFriends))}</button>
     </div>
 
     ${
       accountSubTab === "wallet"
         ? `
           <div class="card">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+              <strong>ဝင်ငွေ & လက်ကျန်ငွေ</strong>
+              <button type="button" class="mini-react-btn" data-open-privacy="earningsAndBalance">${escapeHtml(formatPrivacyBadge(ps.earningsAndBalance, ps.customFriends))}</button>
+            </div>
             <div class="checkout-row"><span class="muted">Available</span><strong>${formatMMK(state.availableMMK)}</strong></div>
             <div class="checkout-row"><span class="muted">Reserved Bid</span><strong>${formatMMK(state.reservedMMK)}</strong></div>
             <div class="checkout-row"><span class="muted">Escrow Held</span><strong>${formatMMK(state.escrowMMK)}</strong></div>
@@ -1932,7 +2082,10 @@ function renderAccount() {
         : accountSubTab === "friends"
           ? `
             <div class="card">
-              <strong>👥 Friend List (${myFriends.length})</strong>
+              <div style="display:flex;justify-content:space-between;align-items:center">
+                <strong>👥 Friend List (${myFriends.length})</strong>
+                <button type="button" class="mini-react-btn" data-open-privacy="friendsList">${escapeHtml(formatPrivacyBadge(ps.friendsList, ps.customFriends))}</button>
+              </div>
               ${
                 myFriends
                   .map((fname) => {
@@ -1940,7 +2093,7 @@ function renderAccount() {
                     return `
                       <div class="card-row" style="margin-top:10px;padding-bottom:8px;border-bottom:1px solid #e5e7eb">
                         <button type="button" class="fb-author-wrap" data-open-seller="${escapeHtml(fname)}" style="padding:0">
-                          <img class="avatar-img" src="${escapeHtml(finfo.avatarUrl)}" alt="${escapeHtml(fname)}" />
+                          <img class="avatar-img" src="${escapeHtml(resolveMediaUrl(finfo.avatarUrl))}" alt="${escapeHtml(fname)}" />
                           <div>
                             <strong>${escapeHtml(fname)}</strong>
                             <div class="muted">${escapeHtml(finfo.city)}</div>
@@ -1985,40 +2138,198 @@ function render() {
   bindScreenEvents();
 }
 
-function openFbProfileModal() {
-  const pm = state.profileMeta || emptyProfileMeta();
+function openPrivacyModal(fieldKey) {
+  const ps = state.privacySettings || emptyPrivacySettings();
+  const currentMode = ps[fieldKey] || "onlyme";
+  const currentCustom = new Set(ps.customFriends || []);
+  const candidates = [...new Set([...(state.friendsList || []), ...(state.followedSellers || []), "BMK Official", "Ko Kyaw Shop"])];
+
+  const modal = document.getElementById("utilityModal");
+  modal.querySelector(".modal-card").classList.remove("lightbox-card");
+  document.getElementById("modalTitle").textContent =
+    fieldKey === "earningsAndBalance" ? "ဝင်ငွေ / လက်ကျန်ငွေ Privacy ရွေးရန်" : "Friend List Privacy ရွေးရန်";
+
+  document.getElementById("modalBody").innerHTML = `
+    <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:10px">
+      ${["onlyme", "public", "friend", "custom"]
+        .map(
+          (mode) => `
+          <label class="card-row" style="padding:10px;border:1px solid #d1d5db;border-radius:10px;cursor:pointer">
+            <span><strong>${escapeHtml(PRIVACY_LABELS[mode])}</strong></span>
+            <input type="radio" name="privacyModeRadio" value="${mode}" ${currentMode === mode ? "checked" : ""} />
+          </label>
+        `
+        )
+        .join("")}
+    </div>
+    <div id="customFriendsBox" class="${currentMode === "custom" ? "" : "hidden"}" style="margin-bottom:12px">
+      <div class="muted" style="margin-bottom:6px">Custom ကြည့်ခွင့်ရှိသူများ ရွေးပါ:</div>
+      ${candidates
+        .map(
+          (name) => `
+          <label class="card-row" style="padding:6px 4px;cursor:pointer">
+            <span>${escapeHtml(name)}</span>
+            <input type="checkbox" class="custom-friend-chk" value="${escapeHtml(name)}" ${currentCustom.has(name) ? "checked" : ""} />
+          </label>
+        `
+        )
+        .join("")}
+    </div>
+    <button type="button" id="savePrivacyBtn" class="btn btn-primary" style="width:100%">သိမ်းမည်</button>
+  `;
+  modal.classList.remove("hidden");
+
+  const customBox = document.getElementById("customFriendsBox");
+  document.querySelectorAll('input[name="privacyModeRadio"]').forEach((radio) => {
+    radio.onchange = () => customBox.classList.toggle("hidden", radio.value !== "custom");
+  });
+
+  document.getElementById("savePrivacyBtn").onclick = () => {
+    const selectedMode =
+      document.querySelector('input[name="privacyModeRadio"]:checked')?.value || "onlyme";
+    const selectedCustom = [...document.querySelectorAll(".custom-friend-chk:checked")].map((el) => el.value);
+    state.privacySettings = {
+      ...emptyPrivacySettings(),
+      ...(state.privacySettings || {}),
+      [fieldKey]: selectedMode,
+      customFriends: selectedCustom
+    };
+    saveState();
+    modal.classList.add("hidden");
+    render();
+  };
+}
+
+function openMediaActionModal(kind) {
   const me = session.name || "Demo Member";
   const info = getSellerInfo(me);
+  const pm = state.profileMeta || emptyProfileMeta();
+  const isAvatar = kind === "avatar";
+  const currentUrl = resolveMediaUrl(isAvatar ? info.avatarUrl : pm.coverUrl);
+
+  const modal = document.getElementById("utilityModal");
+  modal.querySelector(".modal-card").classList.remove("lightbox-card");
+  document.getElementById("modalTitle").textContent = isAvatar ? "Profile ပုံ စီမံရန်" : "Cover ပုံ စီမံရန်";
+  document.getElementById("modalBody").innerHTML = `
+    <div style="margin-bottom:12px;text-align:center">
+      ${
+        currentUrl
+          ? `<img src="${escapeHtml(currentUrl)}" alt="Preview" style="max-height:190px;width:${isAvatar ? "130px" : "100%"};${isAvatar ? "border-radius:50%" : "border-radius:10px"};object-fit:cover;display:inline-block" />`
+          : `<div class="muted" style="padding:24px">ပုံ မရှိသေးပါ။</div>`
+      }
+    </div>
+    <input id="mediaPickerInput" type="file" accept="image/*" class="hidden" />
+    <div id="mediaActionErr" class="error-text hidden" style="margin-bottom:8px"></div>
+    <div style="display:flex;flex-direction:column;gap:8px">
+      <button type="button" id="uploadNewMediaBtn" class="btn btn-primary">📤 အသစ်တင်မည် (ဖုန်းထဲမှ ပုံသာ)</button>
+      <button type="button" id="saveMediaToDeviceBtn" class="btn btn-accent" ${currentUrl ? "" : "disabled"}>📥 ဖုန်းထဲကို သိမ်းမည်</button>
+      <button type="button" id="deleteMediaBtn" class="btn btn-outline" ${currentUrl ? "" : "disabled"}>🗑️ ဖျက်မည်</button>
+    </div>
+  `;
+  modal.classList.remove("hidden");
+
+  const fileInput = document.getElementById("mediaPickerInput");
+  const errEl = document.getElementById("mediaActionErr");
+
+  document.getElementById("uploadNewMediaBtn").onclick = () => {
+    errEl.classList.add("hidden");
+    fileInput.value = "";
+    fileInput.click();
+  };
+
+  fileInput.onchange = async () => {
+    const file = fileInput.files && fileInput.files[0];
+    if (!file) return;
+    if (isVideoFile(file) || !isImageFile(file)) {
+      errEl.textContent = "Profile နဲ့ Cover အတွက် Video တင်လို့မရပါ။ ဓာတ်ပုံ (Image) သာ ရွေးချယ်ပါ။";
+      errEl.classList.remove("hidden");
+      return;
+    }
+    const mediaKey = await prepareLocalMedia(file);
+    if (isAvatar) {
+      state.sellers[me] = { ...(state.sellers[me] || getSellerInfo(me)), avatarUrl: mediaKey };
+    } else {
+      state.profileMeta = { ...(state.profileMeta || emptyProfileMeta()), coverUrl: mediaKey };
+    }
+    saveState();
+    modal.classList.add("hidden");
+    render();
+  };
+
+  document.getElementById("saveMediaToDeviceBtn").onclick = async () => {
+    if (!currentUrl) return;
+    const filename = `${isAvatar ? "bmk-profile" : "bmk-cover"}.jpg`;
+    try {
+      const res = await fetch(currentUrl);
+      const blob = await res.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = blobUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 1500);
+    } catch {
+      window.open(currentUrl, "_blank", "noopener");
+    }
+  };
+
+  document.getElementById("deleteMediaBtn").onclick = () => {
+    if (isAvatar) {
+      state.sellers[me] = { ...(state.sellers[me] || getSellerInfo(me)), avatarUrl: DEFAULT_AVATAR };
+    } else {
+      state.profileMeta = { ...(state.profileMeta || emptyProfileMeta()), coverUrl: "" };
+    }
+    saveState();
+    modal.classList.add("hidden");
+    render();
+  };
+}
+
+function openFbProfileModal() {
+  const pm = state.profileMeta || emptyProfileMeta();
+  const ps = state.privacySettings || emptyPrivacySettings();
   const modal = document.getElementById("utilityModal");
   modal.querySelector(".modal-card").classList.remove("lightbox-card");
   document.getElementById("modalTitle").textContent = "Edit Profile";
   document.getElementById("modalBody").innerHTML = `
-    <input id="pfAvatar" class="input" placeholder="Profile Avatar URL" value="${escapeHtml(info.avatarUrl || "")}" />
-    <input id="pfCover" class="input" placeholder="Cover Photo URL" value="${escapeHtml(pm.coverUrl || "")}" />
     <textarea id="pfBio" class="input" rows="2" placeholder="Bio / အကြောင်းအရာ">${escapeHtml(pm.bio || "")}</textarea>
     <input id="pfWork" class="input" placeholder="အလုပ်အကိုင် (Work)" value="${escapeHtml(pm.work || "")}" />
     <input id="pfEdu" class="input" placeholder="ပညာရေး (Education)" value="${escapeHtml(pm.education || "")}" />
     <input id="pfCity" class="input" placeholder="နေထိုင်ရာမြို့ (Lives in)" value="${escapeHtml(pm.livesIn || "")}" />
     <input id="pfRel" class="input" placeholder="Relationship Status" value="${escapeHtml(pm.relationship || "")}" />
     <input id="pfBday" class="input" placeholder="Birthday" value="${escapeHtml(pm.birthday || "")}" />
+    <label class="muted">ဝင်ငွေ / လက်ကျန်ငွေ Privacy</label>
+    <select id="pfEarningsPrivacy" class="input">
+      ${["onlyme", "public", "friend", "custom"].map((m) => `<option value="${m}" ${ps.earningsAndBalance === m ? "selected" : ""}>${PRIVACY_LABELS[m]}</option>`).join("")}
+    </select>
+    <label class="muted">Friend List Privacy</label>
+    <select id="pfFriendsPrivacy" class="input">
+      ${["onlyme", "public", "friend", "custom"].map((m) => `<option value="${m}" ${ps.friendsList === m ? "selected" : ""}>${PRIVACY_LABELS[m]}</option>`).join("")}
+    </select>
     <button type="button" id="saveFbProfileBtn" class="btn btn-primary" style="width:100%">Profile သိမ်းမည်</button>
   `;
   modal.classList.remove("hidden");
 
   document.getElementById("saveFbProfileBtn").onclick = () => {
-    const avatarUrl = document.getElementById("pfAvatar").value.trim() || DEFAULT_AVATAR;
+    const me = session.name || "Demo Member";
     state.profileMeta = {
+      ...(state.profileMeta || emptyProfileMeta()),
       bio: document.getElementById("pfBio").value.trim(),
       work: document.getElementById("pfWork").value.trim(),
       education: document.getElementById("pfEdu").value.trim(),
       livesIn: document.getElementById("pfCity").value.trim() || "Yangon",
       relationship: document.getElementById("pfRel").value.trim(),
-      birthday: document.getElementById("pfBday").value.trim(),
-      coverUrl: document.getElementById("pfCover").value.trim()
+      birthday: document.getElementById("pfBday").value.trim()
+    };
+    state.privacySettings = {
+      ...(state.privacySettings || emptyPrivacySettings()),
+      earningsAndBalance: document.getElementById("pfEarningsPrivacy").value,
+      friendsList: document.getElementById("pfFriendsPrivacy").value
     };
     state.sellers[me] = {
       ...(state.sellers[me] || getSellerInfo(me)),
-      avatarUrl,
       bio: state.profileMeta.bio,
       city: state.profileMeta.livesIn
     };
@@ -2139,7 +2450,7 @@ function checkVideoDuration(url) {
     const v = document.createElement("video");
     v.preload = "metadata";
     v.src = url;
-    const timer = setTimeout(() => resolve({ ok: true, duration: 0 }), 5000);
+    const timer = setTimeout(() => resolve({ ok: true, duration: 0 }), 6000);
     v.onloadedmetadata = () => {
       clearTimeout(timer);
       const d = Number(v.duration || 0);
@@ -2157,38 +2468,67 @@ function openCreatePostModal() {
   modal.querySelector(".modal-card").classList.remove("lightbox-card");
   document.getElementById("modalTitle").textContent = "Post အသစ်တင်ရန်";
   document.getElementById("modalBody").innerHTML = `
-    <select id="newPostType" class="input">
-      <option value="photo">ပုံ (Photo)</option>
-      <option value="video">ဗီဒီယို (Video - Max 3 minutes)</option>
-    </select>
+    <label class="muted" style="display:block;margin-bottom:6px">ဖုန်းထဲမှ ပုံ သို့မဟုတ် ဗီဒီယို (၃ မိနစ်အောက်) ရွေးချယ်ပါ</label>
+    <input id="newPostFile" type="file" accept="image/*,video/*" class="input" />
+    <div id="newPostPreviewBox" class="hidden" style="margin-bottom:10px"></div>
     <input id="newPostCaption" class="input" placeholder="Caption / ပစ္စည်းအကြောင်းအရာ..." />
     <input id="newPostPrice" type="number" class="input" placeholder="ဈေးနှုန်း (MMK)" value="15000" />
     <input id="newPostCity" class="input" placeholder="မြို့ (ဥပမာ Yangon, Mandalay)" value="Yangon" />
-    <input id="newPostUrl" class="input" placeholder="Photo URL သို့မဟုတ် Video Link (.mp4)..." />
     <div id="createPostError" class="error-text hidden"></div>
     <button type="button" id="submitPostBtn" class="btn btn-primary" style="width:100%">တင်မည်</button>
   `;
   modal.classList.remove("hidden");
 
+  const fileInput = document.getElementById("newPostFile");
+  const previewBox = document.getElementById("newPostPreviewBox");
+  const errEl = document.getElementById("createPostError");
+  let tempPreviewUrl = "";
+
+  fileInput.onchange = () => {
+    errEl.classList.add("hidden");
+    const file = fileInput.files && fileInput.files[0];
+    if (tempPreviewUrl) URL.revokeObjectURL(tempPreviewUrl);
+    tempPreviewUrl = "";
+    previewBox.innerHTML = "";
+    previewBox.classList.add("hidden");
+    if (!file) return;
+
+    tempPreviewUrl = URL.createObjectURL(file);
+    previewBox.classList.remove("hidden");
+    if (isVideoFile(file)) {
+      previewBox.innerHTML = `<video src="${escapeHtml(tempPreviewUrl)}" controls playsinline style="width:100%;max-height:220px;border-radius:10px"></video>`;
+    } else if (isImageFile(file)) {
+      previewBox.innerHTML = `<img src="${escapeHtml(tempPreviewUrl)}" alt="Preview" style="width:100%;max-height:220px;object-fit:cover;border-radius:10px" />`;
+    }
+  };
+
   document.getElementById("submitPostBtn").onclick = async () => {
-    const type = document.getElementById("newPostType").value;
+    const file = fileInput.files && fileInput.files[0];
     const caption = document.getElementById("newPostCaption").value.trim();
     const price = Number(document.getElementById("newPostPrice").value || 0);
     const city = document.getElementById("newPostCity").value.trim() || "Myanmar";
-    const url = document.getElementById("newPostUrl").value.trim();
-    const errEl = document.getElementById("createPostError");
 
-    if (!caption || !url) {
-      errEl.textContent = "Caption နဲ့ Media Link နှစ်ခုလုံး ထည့်ပေးပါ။";
+    if (!caption || !file) {
+      errEl.textContent = "Caption နဲ့ ဖုန်းထဲမှ ပုံ/ဗီဒီယို နှစ်ခုလုံး ထည့်ပေးပါ။";
+      errEl.classList.remove("hidden");
+      return;
+    }
+
+    const isVid = isVideoFile(file);
+    const isImg = isImageFile(file);
+    if (!isVid && !isImg) {
+      errEl.textContent = "ပံ့ပိုးသော ပုံ သို့မဟုတ် ဗီဒီယို ဖိုင်ကိုသာ ရွေးချယ်ပါ။";
       errEl.classList.remove("hidden");
       return;
     }
 
     let durationSec = 0;
-    if (type === "video") {
-      const check = await checkVideoDuration(url);
+    const blobCheckUrl = URL.createObjectURL(file);
+    if (isVid) {
+      const check = await checkVideoDuration(blobCheckUrl);
+      URL.revokeObjectURL(blobCheckUrl);
       if (check.error) {
-        errEl.textContent = "Video link ကို စစ်ဆေးမရပါ။ မှန်ကန်သော video URL ထည့်ပါ။";
+        errEl.textContent = "ဗီဒီယိုဖိုင်ကို စစ်ဆေးမရပါ။ အခြားဖိုင် ရွေးချယ်ပါ။";
         errEl.classList.remove("hidden");
         return;
       }
@@ -2198,11 +2538,16 @@ function openCreatePostModal() {
         return;
       }
       durationSec = Math.round(check.duration);
+    } else {
+      URL.revokeObjectURL(blobCheckUrl);
     }
 
+    const mediaKey = await prepareLocalMedia(file);
+    const type = isVid ? "video" : "photo";
     const author = session.name || "Demo Member";
     const nowIso = new Date().toISOString();
     const postId = `p_${Date.now()}`;
+
     state.posts.unshift({
       id: postId,
       type,
@@ -2217,7 +2562,7 @@ function openCreatePostModal() {
       captionEn: caption,
       price,
       durationSec,
-      mediaUrl: url,
+      mediaUrl: mediaKey,
       mediaEmoji: type === "video" ? "🎥" : "🖼️",
       reactions: { like: 0, love: 0, haha: 0, angry: 0 },
       comments: [],
@@ -2233,7 +2578,7 @@ function openCreatePostModal() {
           title: caption,
           price,
           emoji: type === "video" ? "🎥" : "📦",
-          mediaUrl: url,
+          mediaUrl: mediaKey,
           seller: author,
           city,
           category: "Stock",
@@ -2246,6 +2591,7 @@ function openCreatePostModal() {
       )
     );
 
+    if (tempPreviewUrl) URL.revokeObjectURL(tempPreviewUrl);
     saveState();
     modal.classList.add("hidden");
     render();
@@ -2877,6 +3223,16 @@ function openMoveFolderModal(itemId) {
 }
 
 function bindScreenEvents() {
+  const coverTrigger = document.getElementById("coverPhotoTrigger");
+  if (coverTrigger) coverTrigger.onclick = () => openMediaActionModal("cover");
+
+  const avatarTrigger = document.getElementById("avatarPhotoTrigger");
+  if (avatarTrigger) avatarTrigger.onclick = () => openMediaActionModal("avatar");
+
+  document.querySelectorAll("[data-open-privacy]").forEach((btn) => {
+    btn.onclick = () => openPrivacyModal(btn.dataset.openPrivacy);
+  });
+
   const searchInput = document.getElementById("searchInput");
   if (searchInput) {
     searchInput.oninput = (e) => {
