@@ -1,3 +1,4 @@
+
 function openCreatePostModal() {
   const modal = document.getElementById("utilityModal");
   modal.querySelector(".modal-card").classList.remove("lightbox-card");
