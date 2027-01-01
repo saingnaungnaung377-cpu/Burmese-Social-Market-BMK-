@@ -1,3 +1,4 @@
+
 function openSingleAuctionModal(itemId) {
   const idx = state.warehouse.findIndex((x) => x.id === itemId);
   if (idx < 0) return;
