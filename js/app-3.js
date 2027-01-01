@@ -1,3 +1,4 @@
+
 function applyShellPrefs() {
   document.body.classList.toggle("dark", state.dark);
   const disputeCount = state.escrowOrders.filter((o) => o.status === "Dispute Review").length;
