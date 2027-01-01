@@ -1,3 +1,4 @@
+
 function getSellerInfo(name) {
   const base =
     state.sellers[name] || {
