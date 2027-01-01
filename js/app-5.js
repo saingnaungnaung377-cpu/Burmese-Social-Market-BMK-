@@ -1,3 +1,4 @@
+
 function renderSettingsPage() {
   const otpActive = state.pendingOtpCode && Date.now() < Number(state.pendingOtpExpiresAt || 0);
   return `
